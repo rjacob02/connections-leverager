@@ -101,6 +101,34 @@ Find the slug from a company's public job board URL, e.g.
 `jobs.ashbyhq.com/<slug>`. Companies not in the map fall through to the optional
 SerpApi source.
 
+### Company-name normalization (handling variants)
+
+Friends often spell the same employer differently. The tool merges variants in
+three layers, cheapest first:
+
+1. **Deterministic (automatic, free).** Case/whitespace, trailing legal suffixes
+   (`Inc.`, `LLC`, ...), trailing parentheticals (`Acme (EMEA)` → `Acme`), and
+   branch/region qualifiers after a separator (`X - North American Branch` → `X`).
+   When variants merge, the **shortest** spelling becomes the display label.
+2. **Manual alias map (you control).** For cases world-knowledge is needed
+   (`Purdue` vs `Purdue Pharmaceuticals`), edit **`config/company_aliases.json`**,
+   mapping each variant to one canonical name:
+   ```json
+   {
+     "Purdue": "Purdue Pharma",
+     "Purdue Pharmaceuticals": "Purdue Pharma"
+   }
+   ```
+   An alias's canonical name always wins as the display label.
+3. **Duplicate detector (suggestion only).** Every `--dry-run` prints a
+   "POSSIBLE DUPLICATE COMPANIES" section — fuzzy/prefix matches it *thinks* are
+   the same employer — plus a ready-to-paste starter snippet for the alias map.
+   It never merges anything on its own; you decide.
+
+> An optional LLM-assisted `--suggest-aliases` pass (proposes alias entries for
+> your approval, sending only the bare list of company names) arrives with the
+> Vertex/Gemini step. It will never auto-merge either.
+
 ## Usage
 
 ```bash

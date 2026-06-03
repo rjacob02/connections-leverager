@@ -19,6 +19,7 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "job_search.db"
 CONFIG_DIR = PROJECT_ROOT / "config"
 ATS_MAP_PATH = CONFIG_DIR / "company_ats_map.json"
+ALIASES_PATH = CONFIG_DIR / "company_aliases.json"   # variant name -> canonical name
 REPORT_PATH = PROJECT_ROOT / "report.md"
 
 # ---------------------------------------------------------------------------
@@ -68,6 +69,11 @@ COMPANY_SUFFIXES = {
     "corp", "corporation", "co", "company", "gmbh", "plc", "sa",
     "ag", "nv", "bv", "pllc", "pte", "pvt", "private", "group", "holdings",
 }
+
+# Fuzzy "possible duplicate companies" detector (shown in --dry-run only — it
+# never merges automatically; it just suggests entries for company_aliases.json).
+# Higher = stricter (fewer suggestions). 0.0-1.0.
+DUP_SIMILARITY_THRESHOLD = 0.85
 
 # ---------------------------------------------------------------------------
 # Prioritization (step 6). Matched case-insensitively as whole words against

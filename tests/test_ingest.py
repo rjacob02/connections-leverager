@@ -6,9 +6,10 @@ Uses the synthetic fixtures in tests/fixtures/ (no real personal data).
 from pathlib import Path
 
 import ingest
-from ingest import normalize_company
+from ingest import normalize_company, resolve_company
 
 FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES_NORM = Path(__file__).parent / "fixtures_norm"
 
 
 def test_normalize_strips_suffixes_and_case():
@@ -63,3 +64,61 @@ def test_ingest_folder_groups_and_keeps_intro_paths():
 
     # Display name is a real original spelling, not the lowercased key.
     assert gen.display_name in {"Genentech", "Genentech, Inc."}
+
+
+# --- normalization: qualifier stripping ------------------------------------
+def test_strips_branch_and_parenthetical_qualifiers():
+    # Branch/region qualifier after a space-delimited separator is dropped.
+    assert normalize_company("Initech - North American Branch") == normalize_company("Initech")
+    assert normalize_company("Acme (EMEA)") == "acme"
+    assert normalize_company("Globex | APAC Division") == "globex"
+    # Intra-word hyphens are preserved (no surrounding spaces).
+    assert normalize_company("Mercedes-Benz") == "mercedes-benz"
+    # A name that is *only* a qualifier shouldn't vanish.
+    assert normalize_company("- Foo") is not None
+
+
+# --- alias map -------------------------------------------------------------
+def test_alias_map_resolution(tmp_path):
+    alias_file = tmp_path / "company_aliases.json"
+    alias_file.write_text(
+        '{"Purdue": "Purdue Pharma", "Purdue Pharmaceuticals": "Purdue Pharma"}'
+    )
+    aliases = ingest.load_aliases(alias_file)
+
+    # Both variants resolve to the same canonical key AND display name.
+    k1, d1, a1 = resolve_company("Purdue", aliases)
+    k2, d2, a2 = resolve_company("Purdue Pharmaceuticals", aliases)
+    assert k1 == k2
+    assert d1 == d2 == "Purdue Pharma"
+    assert a1 and a2          # both came from the alias map
+
+    # Without aliases, the two stay distinct.
+    assert resolve_company("Purdue")[0] != resolve_company("Purdue Pharmaceuticals")[0]
+
+
+def test_qualifier_merge_and_alias_merge_in_folder(tmp_path):
+    # Qualifier-strip merges Initech variants automatically (no alias needed).
+    no_alias = ingest.ingest_folder(FIXTURES_NORM)
+    initech = no_alias.companies[normalize_company("Initech")]
+    assert len(initech.contacts) == 2          # Liu + Priya
+    assert initech.display_name == "Initech"   # cleanest spelling wins, not the branch one
+
+    # With an alias, Purdue + Purdue Pharmaceuticals collapse into one group.
+    aliases = {
+        normalize_company("Purdue"): "Purdue Pharma",
+        normalize_company("Purdue Pharmaceuticals"): "Purdue Pharma",
+        normalize_company("Purdue Pharma"): "Purdue Pharma",
+    }
+    aliased = ingest.ingest_folder(FIXTURES_NORM, aliases=aliases)
+    purdue = aliased.companies[normalize_company("Purdue Pharma")]
+    assert purdue.display_name == "Purdue Pharma"
+    assert len(purdue.contacts) == 2           # Nina + Omar
+
+
+# --- duplicate detector ----------------------------------------------------
+def test_find_possible_duplicates_flags_prefix_variants():
+    result = ingest.ingest_folder(FIXTURES_NORM)   # no aliases -> Purdue split in two
+    dups = ingest.find_possible_duplicates(result)
+    pairs = {tuple(sorted((d.display_a, d.display_b))) for d in dups}
+    assert ("Purdue", "Purdue Pharmaceuticals") in pairs

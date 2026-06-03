@@ -16,6 +16,7 @@ up yet rather than pretending to do it.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -23,7 +24,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 import config
-from ingest import IngestResult, ingest_folder
+from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 
 load_dotenv()  # load .env if present; harmless if absent
 
@@ -101,6 +102,21 @@ def print_dry_run(result: IngestResult, limit: int | None) -> None:
         n_friends = len({f for c in g.contacts for f in c.mutual_friends})
         print(f"{i:>3}  {len(g.contacts):>8}  {n_friends:>7}  {g.display_name}")
 
+    # --- possible duplicate companies (suggestion only) ---
+    dups = find_possible_duplicates(result)
+    if dups:
+        print("\n" + "-" * 70)
+        print(f"POSSIBLE DUPLICATE COMPANIES ({len(dups)}) — these may be the same employer.")
+        print(f"To merge, add entries to {config.ALIASES_PATH.name} (variant -> canonical):")
+        print("-" * 70)
+        for d in dups:
+            print(f"  ? {d.display_a!r}  <->  {d.display_b!r}   ({d.reason})")
+        # Ready-to-paste starter: map each second name to the first (edit before saving).
+        snippet = {d.display_b: d.display_a for d in dups}
+        print("\n  Starter snippet for company_aliases.json (review/edit, then save):")
+        for line in json.dumps(snippet, indent=2, ensure_ascii=False).splitlines():
+            print("    " + line)
+
     # --- detail: company -> contacts ---
     print("\n" + "=" * 70)
     print("COMPANY -> CONTACTS")
@@ -124,7 +140,8 @@ def main(argv=None) -> int:
         print("       Create it and drop one Connections.csv per friend inside.", file=sys.stderr)
         return 2
 
-    result = ingest_folder(csv_dir)
+    aliases = load_aliases(config.ALIASES_PATH)
+    result = ingest_folder(csv_dir, aliases=aliases)
 
     if not result.files_ok and not result.files_skipped:
         print(f"No .csv files found in {csv_dir}.", file=sys.stderr)
