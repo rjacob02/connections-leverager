@@ -59,8 +59,10 @@ def _rank_companies(result: IngestResult):
 
 def print_dry_run(result: IngestResult, limit: int | None) -> None:
     ranked = _rank_companies(result)
+    # How many people each friend can introduce you to (a person reachable via
+    # two friends counts toward both — this is per-friend reach, not a partition).
     friend_counts = Counter(
-        c.mutual_friend for g in result.companies.values() for c in g.contacts
+        f for g in result.companies.values() for c in g.contacts for f in c.mutual_friends
     )
 
     print("=" * 70)
@@ -77,9 +79,14 @@ def print_dry_run(result: IngestResult, limit: int | None) -> None:
             print(f"  - {name}: {reason}")
 
     # --- totals ---
+    multi_path = sum(
+        1 for g in result.companies.values() for c in g.contacts if len(c.mutual_friends) > 1
+    )
     print(f"\nRows read across files : {result.rows_read}")
     print(f"Dropped (no company)   : {result.rows_dropped_no_company}")
-    print(f"Contacts (with company): {result.total_contacts}")
+    print(f"Unique contacts        : {result.total_contacts}")
+    if multi_path:
+        print(f"  reachable via 2+ friends: {multi_path}  (your strongest intro targets)")
     print(f"Unique companies       : {len(result.companies)}")
 
     shown = ranked[:limit] if limit else ranked
@@ -91,7 +98,7 @@ def print_dry_run(result: IngestResult, limit: int | None) -> None:
     print(f"{'#':>3}  {'contacts':>8}  {'friends':>7}  company")
     print("-" * 70)
     for i, g in enumerate(shown, 1):
-        n_friends = len({c.mutual_friend for c in g.contacts})
+        n_friends = len({f for c in g.contacts for f in c.mutual_friends})
         print(f"{i:>3}  {len(g.contacts):>8}  {n_friends:>7}  {g.display_name}")
 
     # --- detail: company -> contacts ---
@@ -101,9 +108,10 @@ def print_dry_run(result: IngestResult, limit: int | None) -> None:
     for g in shown:
         print(f"\n{g.display_name}  ({len(g.contacts)} contact"
               f"{'s' if len(g.contacts) != 1 else ''})")
-        for c in sorted(g.contacts, key=lambda c: (c.mutual_friend.lower(), c.name.lower())):
-            pos = f" — {c.position}" if c.position else ""
-            print(f"    - {c.name or '(no name)'}{pos}  (via {c.mutual_friend})")
+        # Multi-intro people first — they're the strongest signal.
+        for c in sorted(g.contacts, key=lambda c: (-len(c.mutual_friends), c.name.lower())):
+            pos = f" — {c.position_display}" if c.positions else ""
+            print(f"    - {c.name or '(no name)'}{pos}  (via {c.via_display})")
     print()
 
 

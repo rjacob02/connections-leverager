@@ -23,16 +23,52 @@ import config
 # ---------------------------------------------------------------------------
 @dataclass
 class Contact:
-    name: str
-    position: str
-    mutual_friend: str          # which friend can introduce you (from filename)
+    """One unique person, possibly reachable via several mutual friends."""
+    name: str                                                # first-seen spelling
+    positions: list[str] = field(default_factory=list)       # distinct, first-seen order
+    mutual_friends: list[str] = field(default_factory=list)  # distinct, sorted
+
+    @property
+    def position_display(self) -> str:
+        return " / ".join(self.positions)
+
+    @property
+    def via_display(self) -> str:
+        """'Alice' | 'Alice and Bob' | 'Alice, Bob and Carol'."""
+        f = self.mutual_friends
+        if not f:
+            return ""
+        if len(f) == 1:
+            return f[0]
+        return ", ".join(f[:-1]) + " and " + f[-1]
 
 
 @dataclass
 class CompanyGroup:
     normalized_name: str        # matching key (lowercased, suffix-stripped)
     display_name: str           # first-seen original spelling, for display
-    contacts: list[Contact] = field(default_factory=list)
+    _people: dict[str, Contact] = field(default_factory=dict)   # person key -> Contact
+
+    @property
+    def contacts(self) -> list[Contact]:
+        return list(self._people.values())
+
+    def add_contact(self, name: str, position: str, friend: str) -> None:
+        """Merge one CSV row in, deduping the same person across friends.
+
+        The same person reached via two friends becomes ONE contact carrying
+        both intro paths — not two contacts (which would inflate the count).
+        """
+        key = _normalize_person_name(name)
+        person = self._people.get(key)
+        if person is None:
+            person = Contact(name=name)
+            self._people[key] = person
+        if position and position not in person.positions:
+            person.positions.append(position)
+        if friend and friend not in person.mutual_friends:
+            person.mutual_friends.append(friend)
+            person.mutual_friends.sort(key=str.lower)
 
 
 @dataclass
@@ -78,6 +114,11 @@ def normalize_company(raw: str | None) -> str | None:
     return normalized or key       # fall back if the name was *only* a suffix
 
 
+def _normalize_person_name(name: str) -> str:
+    """Key for deduping the same person across friends (case/space-insensitive)."""
+    return _WS_RE.sub(" ", (name or "").strip()).lower()
+
+
 def friend_name_from_path(path: Path) -> str:
     """The friend's name is the filename without its extension."""
     return path.stem.strip()
@@ -98,8 +139,8 @@ def load_connections_file(path: Path):
     """Parse one friend's Connections.csv.
 
     Returns (records, rows_read, rows_dropped_no_company) where records is a
-    list of (raw_company, Contact). Returns None if the file has no detectable
-    header or no Company column.
+    list of (raw_company, name, position, friend). Returns None if the file has
+    no detectable header or no Company column.
     """
     friend = friend_name_from_path(path)
     try:
@@ -128,7 +169,7 @@ def load_connections_file(path: Path):
         return None
     first_col, last_col, pos_col = col.get("first name"), col.get("last name"), col.get("position")
 
-    records: list[tuple[str, Contact]] = []
+    records: list[tuple[str, str, str, str]] = []
     rows_read = len(df)
     rows_dropped = 0
     for _, row in df.iterrows():
@@ -140,7 +181,7 @@ def load_connections_file(path: Path):
         last = str(row.get(last_col, "")).strip() if last_col else ""
         position = str(row.get(pos_col, "")).strip() if pos_col else ""
         name = f"{first} {last}".strip()
-        records.append((company_raw, Contact(name=name, position=position, mutual_friend=friend)))
+        records.append((company_raw, name, position, friend))
 
     return records, rows_read, rows_dropped
 
@@ -179,7 +220,7 @@ def ingest_folder(csv_dir: Path) -> IngestResult:
         friends.append(friend_name_from_path(path))
         files_ok.append(path.name)
 
-        for company_raw, contact in records:
+        for company_raw, name, position, friend in records:
             key = normalize_company(company_raw)
             if key is None:
                 rows_dropped += 1
@@ -188,7 +229,7 @@ def ingest_folder(csv_dir: Path) -> IngestResult:
             if group is None:
                 group = CompanyGroup(normalized_name=key, display_name=company_raw.strip())
                 companies[key] = group
-            group.contacts.append(contact)
+            group.add_contact(name=name, position=position, friend=friend)
 
     return IngestResult(
         companies=companies,

@@ -42,15 +42,24 @@ def test_ingest_folder_groups_and_keeps_intro_paths():
     # Row with no company (Mark Lee) is dropped.
     assert result.rows_dropped_no_company == 1
 
-    # Genentech merges "Genentech", "Genentech, Inc." across both friends -> 3 contacts.
+    # Genentech merges "Genentech", "Genentech, Inc." across both friends.
+    # Three DISTINCT people (Raj, Tom, Carlos) -> 3 contacts.
     gen = result.companies[normalize_company("Genentech")]
     assert len(gen.contacts) == 3
-    assert {c.mutual_friend for c in gen.contacts} == {"Alice", "Bob"}
+    assert {f for c in gen.contacts for f in c.mutual_friends} == {"Alice", "Bob"}
 
-    # Jane Doe reached via BOTH friends at Veeva is kept twice (two intro paths).
+    # Jane Doe reached via BOTH friends at Veeva is ONE contact with two paths,
+    # not two contacts (no double-counting).
     veeva = result.companies[normalize_company("Veeva Systems")]
-    jane_paths = [c.mutual_friend for c in veeva.contacts if c.name == "Jane Doe"]
-    assert sorted(jane_paths) == ["Alice", "Bob"]
+    assert len(veeva.contacts) == 1
+    jane = veeva.contacts[0]
+    assert jane.name == "Jane Doe"
+    assert jane.mutual_friends == ["Alice", "Bob"]   # sorted, deduped
+    assert jane.via_display == "Alice and Bob"
+
+    # Unique people across all companies: Veeva 1 + Genentech 3 + Flatiron 1
+    # + Google 1 + IQVIA 1 = 7 (NOT 8 — Jane is not double-counted).
+    assert result.total_contacts == 7
 
     # Display name is a real original spelling, not the lowercased key.
     assert gen.display_name in {"Genentech", "Genentech, Inc."}
