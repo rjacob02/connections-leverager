@@ -1,0 +1,14 @@
+# Core
+pandas>=2.0          # CSV ingestion
+requests>=2.31       # HTTP for ATS / SerpApi job sources
+python-dotenv>=1.0   # load secrets from .env
+
+# LLM: Google Gemini via Vertex AI (ADC auth, not API key).
+# This is the `google-genai` SDK (import: `from google import genai`),
+# configured with vertexai=True. Do NOT use the OpenAI SDK.
+google-genai>=1.0
+
+# storage uses sqlite3 from the stdlib — no dependency needed.
+
+# --- dev / test ---
+pytest>=8.0

@@ -1,0 +1,142 @@
+"""Orchestrator CLI for the referral-driven job search tool.
+
+Build status:
+  [x] step 1  project scaffold
+  [x] step 2  CSV ingestion + company grouping  (`--dry-run`)
+  [ ] step 3  SQLite storage
+  [ ] step 4  ATS job fetchers (Greenhouse / Lever / Ashby)
+  [ ] step 5  Vertex/Gemini fit scoring
+  [ ] step 6  SerpApi fallback + prioritization/tiering
+  [ ] step 7  report + rate limiting + idempotency
+
+Until the later steps land, only `--dry-run` does real work (local, no
+external calls, no cost). Running without `--dry-run` prints what's not wired
+up yet rather than pretending to do it.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+import config
+from ingest import IngestResult, ingest_folder
+
+load_dotenv()  # load .env if present; harmless if absent
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="main.py",
+        description="Referral-driven job search (local-only). See README.md.",
+    )
+    p.add_argument("--csv-dir", default=str(config.CSV_DIR),
+                   help="Folder of friends' Connections.csv exports (one per friend). "
+                        f"Default: {config.CSV_DIR}")
+    p.add_argument("--limit", type=int, default=None,
+                   help="Process only the top-N highest-value companies "
+                        "(ranked by contact count). In --dry-run, limits how many are shown.")
+    p.add_argument("--tier", action="store_true",
+                   help="(step 6) Apply niche-keyword tiering. Not yet wired up.")
+    p.add_argument("--source", default="greenhouse,lever,ashby",
+                   help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Ingest CSVs and print the company->contacts map only. "
+                        "No external calls, no cost.")
+    return p
+
+
+def _rank_companies(result: IngestResult):
+    """Companies sorted by (contact count desc, then display name)."""
+    return sorted(
+        result.companies.values(),
+        key=lambda g: (-len(g.contacts), g.display_name.lower()),
+    )
+
+
+def print_dry_run(result: IngestResult, limit: int | None) -> None:
+    ranked = _rank_companies(result)
+    friend_counts = Counter(
+        c.mutual_friend for g in result.companies.values() for c in g.contacts
+    )
+
+    print("=" * 70)
+    print("DRY RUN — CSV ingestion + company grouping (no external calls)")
+    print("=" * 70)
+
+    # --- friends / files ---
+    print(f"\nFriends ingested: {len(result.files_ok)}")
+    for friend in sorted(friend_counts, key=lambda f: (-friend_counts[f], f.lower())):
+        print(f"  - {friend}: {friend_counts[friend]} connections")
+    if result.files_skipped:
+        print("\nSkipped files:")
+        for name, reason in result.files_skipped:
+            print(f"  - {name}: {reason}")
+
+    # --- totals ---
+    print(f"\nRows read across files : {result.rows_read}")
+    print(f"Dropped (no company)   : {result.rows_dropped_no_company}")
+    print(f"Contacts (with company): {result.total_contacts}")
+    print(f"Unique companies       : {len(result.companies)}")
+
+    shown = ranked[:limit] if limit else ranked
+    if limit and limit < len(ranked):
+        print(f"\n(Showing top {limit} of {len(ranked)} companies — use --limit to change.)")
+
+    # --- leaderboard ---
+    print("\n" + "-" * 70)
+    print(f"{'#':>3}  {'contacts':>8}  {'friends':>7}  company")
+    print("-" * 70)
+    for i, g in enumerate(shown, 1):
+        n_friends = len({c.mutual_friend for c in g.contacts})
+        print(f"{i:>3}  {len(g.contacts):>8}  {n_friends:>7}  {g.display_name}")
+
+    # --- detail: company -> contacts ---
+    print("\n" + "=" * 70)
+    print("COMPANY -> CONTACTS")
+    print("=" * 70)
+    for g in shown:
+        print(f"\n{g.display_name}  ({len(g.contacts)} contact"
+              f"{'s' if len(g.contacts) != 1 else ''})")
+        for c in sorted(g.contacts, key=lambda c: (c.mutual_friend.lower(), c.name.lower())):
+            pos = f" — {c.position}" if c.position else ""
+            print(f"    - {c.name or '(no name)'}{pos}  (via {c.mutual_friend})")
+    print()
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+
+    csv_dir = Path(args.csv_dir)
+    if not csv_dir.exists():
+        print(f"error: CSV directory not found: {csv_dir}", file=sys.stderr)
+        print("       Create it and drop one Connections.csv per friend inside.", file=sys.stderr)
+        return 2
+
+    result = ingest_folder(csv_dir)
+
+    if not result.files_ok and not result.files_skipped:
+        print(f"No .csv files found in {csv_dir}.", file=sys.stderr)
+        print("Drop one LinkedIn Connections.csv export per friend there "
+              "(named like Alice.csv), then re-run.", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        print_dry_run(result, args.limit)
+        return 0
+
+    # Non-dry-run path: later pipeline stages aren't built yet.
+    print_dry_run(result, args.limit)
+    print("-" * 70)
+    print("Ingestion complete. Job discovery, LLM scoring, storage, and the")
+    print("report are not wired up yet (build steps 3-7). For now, use:")
+    print("    python main.py --dry-run")
+    print("Nothing here makes external calls or spends money.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

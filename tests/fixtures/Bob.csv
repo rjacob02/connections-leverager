@@ -1,0 +1,9 @@
+Notes:
+"When exporting your connection data, you may notice that some of the fields are empty."
+"Some members also limit who can see their email address."
+
+First Name,Last Name,URL,Email Address,Company,Position,Connected On
+Jane,Doe,https://www.linkedin.com/in/janedoe,,Veeva Systems,Solutions Consultant,18 May 2025
+Tom,Nguyen,https://www.linkedin.com/in/tomnguyen,,Genentech,ML Engineer,12 Jun 2025
+Aisha,Khan,https://www.linkedin.com/in/aishakhan,,Flatiron Health,Software Engineer II,01 Jul 2025
+Carlos,Ruiz,https://www.linkedin.com/in/carlosruiz,,"Genentech, Inc.",Bioinformatics Scientist,09 Aug 2025

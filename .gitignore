@@ -1,0 +1,31 @@
+# --- Secrets / environment ---
+.env
+
+# --- Python / virtualenv ---
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# --- Local data: NEVER commit friends' connection exports or the DB ---
+# Friends' LinkedIn exports are third-party personal data. Keep the folders
+# tracked (via .gitkeep) but ignore their contents.
+data/csvs/*
+!data/csvs/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# --- Generated report (may contain personal data) ---
+report.md
+
+# --- Optional: uncomment to keep your ATS slug map private ---
+# config/company_ats_map.json
+
+# --- macOS ---
+.DS_Store

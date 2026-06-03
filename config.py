@@ -1,0 +1,112 @@
+"""Central configuration: paths, rate limits, model IDs, and tunable constants.
+
+Edit constants here rather than scattering literals through the codebase.
+No secrets live in this file — those come from `.env` (see `.env.example`),
+loaded via python-dotenv in `main.py`.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+PROJECT_ROOT = Path(__file__).resolve().parent
+DATA_DIR = PROJECT_ROOT / "data"
+CSV_DIR = DATA_DIR / "csvs"            # drop one Connections.csv per friend here
+UPLOADS_DIR = DATA_DIR / "uploads"
+DB_PATH = DATA_DIR / "job_search.db"
+CONFIG_DIR = PROJECT_ROOT / "config"
+ATS_MAP_PATH = CONFIG_DIR / "company_ats_map.json"
+REPORT_PATH = PROJECT_ROOT / "report.md"
+
+# ---------------------------------------------------------------------------
+# LLM — Google Gemini via Vertex AI, authenticated with ADC (not an API key).
+# ---------------------------------------------------------------------------
+# Vertex project/location come from `.env`. Usage is billed to GCP credits.
+GCP_PROJECT = os.getenv("GCP_PROJECT")
+GCP_LOCATION = os.getenv("GCP_LOCATION", "us-central1")
+
+# Gemini 1.5 models are RETIRED — do not use them. Confirm current IDs in the
+# Vertex docs if these ever stop resolving.
+GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL_FALLBACK = "gemini-2.5-flash-lite"   # used if 2.5-flash is rate-limited
+
+# Minimum LLM match rating (1-10) to surface a job in the final report.
+MIN_MATCH_RATING = 7
+
+# ---------------------------------------------------------------------------
+# Rate limits — throttle EVERY outbound call, not only on failures.
+# (Enforcement is implemented in step 7's rate limiter; these are the knobs.)
+# ---------------------------------------------------------------------------
+# Gemini free tier is ~5-15 RPM depending on model; keep a conservative floor.
+GEMINI_RPM = 10
+GEMINI_MIN_INTERVAL_S = 60.0 / GEMINI_RPM
+
+# SerpApi free tier: 250 searches/month, 50/hour. Treat as scarce.
+SERPAPI_PER_HOUR = 50
+SERPAPI_PER_MONTH = 250
+SERPAPI_MIN_INTERVAL_S = 3600.0 / SERPAPI_PER_HOUR   # ~72s between calls
+
+# Public ATS APIs are unauthenticated & quota-free, but be polite.
+ATS_MIN_INTERVAL_S = 1.0
+
+# HTTP retry / backoff (for HTTP 429 and transient errors).
+HTTP_MAX_RETRIES = 5
+HTTP_BACKOFF_BASE_S = 2.0        # delay = HTTP_BACKOFF_BASE_S ** attempt
+HTTP_TIMEOUT_S = 30
+
+# ---------------------------------------------------------------------------
+# Company-name normalization (used to build the matching key in ingest.py)
+# ---------------------------------------------------------------------------
+# Trailing legal suffixes stripped from the *matching key* only; the original
+# display name is preserved. Tune as needed — "group"/"holdings" are borderline
+# and may over-merge; remove them if that happens to you.
+COMPANY_SUFFIXES = {
+    "inc", "incorporated", "llc", "llp", "lp", "ltd", "limited",
+    "corp", "corporation", "co", "company", "gmbh", "plc", "sa",
+    "ag", "nv", "bv", "pllc", "pte", "pvt", "private", "group", "holdings",
+}
+
+# ---------------------------------------------------------------------------
+# Prioritization (step 6). Matched case-insensitively as whole words against
+# company names + contact positions — NOT naive substring (so "ai" won't match
+# "maintain"). The matcher is implemented in the prioritization step.
+# ---------------------------------------------------------------------------
+NICHE_KEYWORDS = [
+    "pharma", "pharmaceutical", "health", "healthcare", "biotech",
+    "biopharma", "clinical", "life science", "life sciences", "medical",
+    "medtech", "genomics", "diagnostics", "ai", "ml", "machine learning",
+    "artificial intelligence", "genai", "data science", "data",
+]
+
+# ---------------------------------------------------------------------------
+# Cheap job pre-filter (step 4) — plausibly entry-level signals, applied
+# BEFORE the LLM to save calls. Matched as whole words (logic lives in jobs.py).
+# ---------------------------------------------------------------------------
+ENTRY_LEVEL_INCLUDE = [
+    "entry level", "entry-level", "new grad", "new-grad", "newgrad",
+    "graduate", "associate", "junior", "early career", "early-career",
+    "university", "campus", "rotational", "apprentice",
+]
+SENIOR_EXCLUDE = [
+    "senior", "staff", "principal", "lead", "manager", "director",
+    "vp", "vice president", "head of", "architect",
+]
+
+# ---------------------------------------------------------------------------
+# Candidate profile — embedded in the LLM system instruction (step 5).
+# This is YOUR data (not third-party); edit freely.
+# ---------------------------------------------------------------------------
+CANDIDATE_PROFILE = """\
+- Education: B.S. Computer Science & B.A. Mathematics, UNC Chapel Hill (Dec 2025).
+- Specialization: AI/ML engineering, Generative AI frameworks, life sciences / HealthTech technology consulting.
+- Experience: built enterprise AI agents on Google Vertex AI; architected secure GenAI
+  POCs grounding Claude/Copilot LLMs on Veeva Vault docs under life-sciences compliance
+  (21 CFR Part 11); built secure SQL Server / Azure data infrastructure; optimized
+  Python/NoSQL backends; acted as offshore Scrum Lead.
+- Skills: Python, PyTorch, Vertex AI, Azure, SQL Server, NoSQL, JavaScript/React/Node.js.
+- Target roles: Machine Learning / AI Engineer (esp. HealthTech), Software Engineer,
+  GenAI product roles, Life Sciences technology / analytics consultant — entry level.
+"""

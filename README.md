@@ -1,0 +1,142 @@
+# Connections Leverager
+
+A **personal, local-only** tool for running a referral-driven job search.
+
+A few friends each export their own LinkedIn connections (the native,
+LinkedIn-sanctioned `Connections.csv` export — **not scraped**). Those people
+are your potential second-degree intro targets. For every company that appears
+across your friends' lists, this tool finds current open entry-level / new-grad
+roles, scores the fit against your background with an LLM, and shows you **every**
+connection you have inside that company and which friend can introduce you — so
+you can pick the best person to ask.
+
+```
+ingest CSVs → group by company → find open jobs → LLM-score new jobs → store → re-runs only process net-new jobs
+```
+
+## Privacy & hard constraints
+
+- **No LinkedIn scraping.** The only LinkedIn data is the CSV files your friends
+  voluntarily exported.
+- **No paid people/company-enrichment APIs** (no Proxycurl/NinjaPear/etc.).
+- **LLM is Google Gemini via Vertex AI** (ADC auth), not the OpenAI SDK.
+- **All data stays local.** Friends' connection lists are third-party personal
+  data: they are gitignored and never sent anywhere except the job lookups
+  strictly required (a company name to a job board). The SQLite DB and the
+  generated `report.md` are gitignored too.
+
+## Build status
+
+| Step | What | State |
+|------|------|-------|
+| 1 | Project scaffold + git + venv + requirements | ✅ done |
+| 2 | CSV ingestion + company grouping (`--dry-run`) | ✅ done |
+| 3 | SQLite storage (`db.py`) | ⏳ next |
+| 4 | ATS job fetchers — Greenhouse / Lever / Ashby (`jobs.py`) | ⏳ |
+| 5 | Vertex/Gemini fit scoring (`scorer.py`) | ⏳ |
+| 6 | SerpApi fallback + prioritization/tiering | ⏳ |
+| 7 | Report + rate limiting + idempotency (`report.py`) | ⏳ |
+
+Until steps 3–7 land, only `--dry-run` does real work — and it makes **no
+external calls and spends no money**.
+
+## Setup
+
+Requires **Python 3.11+**.
+
+```bash
+# 1. Create and populate a virtual environment
+python3.11 -m venv venv
+venv/bin/pip install --upgrade pip
+venv/bin/pip install -r requirements.txt
+
+# 2. Configure secrets (no secrets are committed)
+cp .env.example .env
+#   then edit .env: set GCP_PROJECT, GCP_LOCATION, and optionally SERPAPI_KEY
+```
+
+### Drop in your friends' CSVs
+
+Put one LinkedIn `Connections.csv` export per friend in **`data/csvs/`**, named
+after the friend — e.g. `Alice.csv`, `Bob Smith.csv`. The filename (minus
+`.csv`) becomes the "mutual friend" who can introduce you. This folder's
+contents are gitignored.
+
+> How a friend exports: LinkedIn → **Settings & Privacy → Data Privacy → Get a
+> copy of your data → Connections** → download the CSV.
+
+### Authenticate Vertex AI (needed only for step 5+)
+
+The LLM runs on Vertex AI using **Application Default Credentials** (not an API
+key). You need the Google Cloud SDK:
+
+```bash
+# Install the gcloud CLI first (https://cloud.google.com/sdk/docs/install),
+# then:
+gcloud auth application-default login
+gcloud config set project YOUR_GCP_PROJECT
+```
+
+Set `GCP_PROJECT` / `GCP_LOCATION` in `.env` to match. Gemini 1.5 models are
+retired; this tool uses `gemini-2.5-flash` (falling back to
+`gemini-2.5-flash-lite` under rate limits).
+
+> ⚠️ `gcloud` is **not currently installed** on this machine — install it before
+> running the scorer step.
+
+### Fill in the ATS slug map (for free job sources)
+
+Company name → ATS slug isn't automatic. Edit **`config/company_ats_map.json`**
+for your priority companies. `ats` is one of `greenhouse` | `lever` | `ashby`;
+`slug` is the company's job-board slug in that ATS:
+
+```json
+{
+  "Veeva Systems": { "ats": "greenhouse", "slug": "veeva" }
+}
+```
+
+Find the slug from a company's public job board URL, e.g.
+`boards.greenhouse.io/<slug>`, `jobs.lever.co/<slug>`,
+`jobs.ashbyhq.com/<slug>`. Companies not in the map fall through to the optional
+SerpApi source.
+
+## Usage
+
+```bash
+# Step 2 — verify ingestion & grouping on your real data (no external calls):
+venv/bin/python main.py --dry-run
+
+# Show only the top-N highest-value companies (by contact count):
+venv/bin/python main.py --dry-run --limit 20
+```
+
+Full CLI (later flags are placeholders until their step lands):
+
+```
+--csv-dir DIR     folder of friends' CSVs (default: data/csvs)
+--limit N         process/show only the top-N companies
+--tier            (step 6) niche-keyword tiering
+--source LIST     (steps 4/6) e.g. greenhouse,lever,ashby,serpapi
+--dry-run         ingest + print company→contacts map only
+```
+
+## Tests
+
+```bash
+venv/bin/pytest -q
+```
+
+Tests run against synthetic fixtures in `tests/fixtures/` (no real personal data).
+
+## Project layout
+
+```
+config.py                  paths, rate limits, model IDs, candidate profile
+ingest.py                  CSV parsing, company normalization, grouping  [step 2]
+main.py                    CLI orchestrator
+config/company_ats_map.json  company → ATS slug map (you fill this in)
+data/csvs/                 your friends' Connections.csv exports (gitignored)
+data/job_search.db         SQLite store (gitignored)            [step 3]
+tests/                     fixtures + tests
+```

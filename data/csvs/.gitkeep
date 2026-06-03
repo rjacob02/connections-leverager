@@ -1,0 +1,5 @@
+# Drop one LinkedIn `Connections.csv` export per friend in this folder.
+# Name each file after the friend, e.g. `Alice.csv`, `Bob Smith.csv` — the
+# filename (minus .csv) becomes the "mutual friend" who can introduce you.
+#
+# Contents of this folder are gitignored (third-party personal data).

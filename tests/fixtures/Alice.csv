@@ -1,0 +1,9 @@
+Notes:
+"When exporting your connection data, you may notice that some of the fields are empty. This is because LinkedIn members can control what information is shared."
+
+First Name,Last Name,URL,Email Address,Company,Position,Connected On
+Jane,Doe,https://www.linkedin.com/in/janedoe,,"Veeva Systems, Inc.",Solutions Consultant,15 May 2025
+Raj,Patel,https://www.linkedin.com/in/rajpatel,,Genentech,Data Scientist,02 Apr 2025
+Emily,Chen,https://www.linkedin.com/in/emilychen,,IQVIA,Clinical Data Analyst,20 Mar 2025
+Mark,Lee,https://www.linkedin.com/in/marklee,,,Freelance,10 Jan 2025
+Sara,Kim,https://www.linkedin.com/in/sarakim,,Google,Software Engineer,05 Feb 2025
