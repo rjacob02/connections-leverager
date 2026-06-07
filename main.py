@@ -3,7 +3,7 @@
 Build status:
   [x] step 1  project scaffold
   [x] step 2  CSV ingestion + company grouping  (`--dry-run`)
-  [ ] step 3  SQLite storage
+  [x] step 3  SQLite storage  (default run persists companies + connections)
   [ ] step 4  ATS job fetchers (Greenhouse / Lever / Ashby)
   [ ] step 5  Vertex/Gemini fit scoring
   [ ] step 6  SerpApi fallback + prioritization/tiering
@@ -24,6 +24,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 import config
+import db
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 
 load_dotenv()  # load .env if present; harmless if absent
@@ -44,9 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="(step 6) Apply niche-keyword tiering. Not yet wired up.")
     p.add_argument("--source", default="greenhouse,lever,ashby",
                    help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
+    p.add_argument("--db", default=str(config.DB_PATH),
+                   help=f"SQLite database file. Default: {config.DB_PATH}")
     p.add_argument("--dry-run", action="store_true",
                    help="Ingest CSVs and print the company->contacts map only. "
-                        "No external calls, no cost.")
+                        "No database write, no external calls, no cost.")
     return p
 
 
@@ -153,13 +156,29 @@ def main(argv=None) -> int:
         print_dry_run(result, args.limit)
         return 0
 
-    # Non-dry-run path: later pipeline stages aren't built yet.
-    print_dry_run(result, args.limit)
+    # Step 3: persist ingestion to SQLite (local, no external calls, no cost).
+    conn = db.connect(args.db)
+    try:
+        stats = db.sync_companies_and_connections(conn, result, aliases)
+        existing_jobs = db.count_rows(conn, "jobs")
+    finally:
+        conn.close()
+
+    print("=" * 70)
+    print(f"STORED to {args.db}")
+    print("=" * 70)
+    print(f"Companies     : {stats['companies']}")
+    print(f"Connections   : {stats['connections']}  (one row per intro path)")
+    print(f"Jobs on record: {existing_jobs}  (scored jobs are preserved across runs)")
+    if stats["jobs_remapped"]:
+        print(f"Jobs re-pointed to merged companies: {stats['jobs_remapped']} (no re-scoring)")
+    if stats["companies_pruned"]:
+        print(f"Stale companies pruned: {stats['companies_pruned']}")
     print("-" * 70)
-    print("Ingestion complete. Job discovery, LLM scoring, storage, and the")
-    print("report are not wired up yet (build steps 3-7). For now, use:")
-    print("    python main.py --dry-run")
-    print("Nothing here makes external calls or spends money.")
+    print("Companies & connections regenerate every run from your CSVs + alias map,")
+    print("so editing config/company_aliases.json and re-running only ever cleans")
+    print("the data. Next up (not yet wired): job discovery (step 4), LLM scoring")
+    print("(step 5). Use --dry-run for the full company->contacts preview.")
     return 0
 
 
