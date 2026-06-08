@@ -32,6 +32,7 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | 1 | Project scaffold + git + venv + requirements | ✅ done |
 | 2 | CSV ingestion + company grouping (`--dry-run`) | ✅ done |
 | 3 | SQLite storage (`db.py`) | ✅ done |
+| 6a | Prioritization / tiering (`prioritize.py`, `--shortlist`) | ✅ done |
 | 4 | ATS job fetchers — Greenhouse / Lever / Ashby (`jobs.py`) | ⏳ next |
 | 5 | Vertex/Gemini fit scoring (`scorer.py`) | ⏳ |
 | 6 | SerpApi fallback + prioritization/tiering | ⏳ |
@@ -140,6 +141,11 @@ venv/bin/python main.py --dry-run --limit 20
 
 # Step 3 — persist companies + connections to SQLite (still local, no cost):
 venv/bin/python main.py
+
+# Prioritized shortlist — rank companies by contacts + niche fit (no cost):
+venv/bin/python main.py --shortlist             # top companies overall
+venv/bin/python main.py --shortlist --tier      # niche only (pharma/health/AI-ML)
+venv/bin/python main.py --shortlist --limit 0   # all of them
 ```
 
 Re-running after editing `company_aliases.json` is safe and idempotent: companies

@@ -4,9 +4,10 @@ Build status:
   [x] step 1  project scaffold
   [x] step 2  CSV ingestion + company grouping  (`--dry-run`)
   [x] step 3  SQLite storage  (default run persists companies + connections)
+  [~] step 6a prioritization/tiering  (`--shortlist [--tier] [--limit N]`)
   [ ] step 4  ATS job fetchers (Greenhouse / Lever / Ashby)
   [ ] step 5  Vertex/Gemini fit scoring
-  [ ] step 6  SerpApi fallback + prioritization/tiering
+  [ ] step 6b SerpApi fallback
   [ ] step 7  report + rate limiting + idempotency
 
 Until the later steps land, only `--dry-run` does real work (local, no
@@ -26,6 +27,7 @@ from dotenv import load_dotenv
 import config
 import db
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
+from prioritize import CompanyPriority, prioritize
 
 load_dotenv()  # load .env if present; harmless if absent
 
@@ -42,7 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Process only the top-N highest-value companies "
                         "(ranked by contact count). In --dry-run, limits how many are shown.")
     p.add_argument("--tier", action="store_true",
-                   help="(step 6) Apply niche-keyword tiering. Not yet wired up.")
+                   help="Restrict to niche-matching companies (pharma/health/AI-ML). "
+                        "Applies to --shortlist.")
+    p.add_argument("--shortlist", action="store_true",
+                   help="Print companies ranked by contacts + niche fit, then exit. "
+                        "No database write, no external calls, no cost.")
     p.add_argument("--source", default="greenhouse,lever,ashby",
                    help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
     p.add_argument("--db", default=str(config.DB_PATH),
@@ -134,6 +140,41 @@ def print_dry_run(result: IngestResult, limit: int | None) -> None:
     print()
 
 
+def print_shortlist(result: IngestResult, tier: bool = False, limit: int | None = None) -> None:
+    ranked = prioritize(result, tier=tier)
+    total = len(ranked)
+    niche_total = sum(1 for it in ranked if it.is_niche)
+    if limit is None:
+        show_n = min(40, total)
+    elif limit <= 0:
+        show_n = total
+    else:
+        show_n = min(limit, total)
+    shown = ranked[:show_n]
+
+    print("=" * 78)
+    print("PRIORITIZED SHORTLIST" + ("  — niche-matching companies only (--tier)" if tier else ""))
+    print("=" * 78)
+    print("Ranked by: contacts (unique people), then intro paths, then niche fit.")
+    if not tier:
+        print(f"Niche-matching (pharma/health/biotech/clinical/AI-ML): {niche_total} of {total}."
+              "  Add --tier to show only those.")
+    print(f"Showing {len(shown)} of {total}."
+          + ("" if (limit is not None and limit <= 0) else "  (--limit N, or --limit 0 for all)"))
+    print("-" * 78)
+    print(f"{'#':>3} {'★':1} {'ppl':>4} {'paths':>5}  {'niche keywords':<26}  company")
+    print("-" * 78)
+    for i, it in enumerate(shown, 1):
+        star = "★" if it.is_niche else " "
+        kws = ", ".join(it.niche_hits)
+        if len(kws) > 26:
+            kws = kws[:25] + "…"
+        print(f"{i:>3} {star} {it.contacts:>4} {it.intro_paths:>5}  {kws:<26}  {it.display_name}")
+    print("-" * 78)
+    print("★ = niche match (from company name + contacts' job titles)")
+    print()
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -151,6 +192,10 @@ def main(argv=None) -> int:
         print("Drop one LinkedIn Connections.csv export per friend there "
               "(named like Alice.csv), then re-run.", file=sys.stderr)
         return 1
+
+    if args.shortlist:
+        print_shortlist(result, tier=args.tier, limit=args.limit)
+        return 0
 
     if args.dry_run:
         print_dry_run(result, args.limit)
