@@ -4,7 +4,8 @@ Build status:
   [x] step 1  project scaffold
   [x] step 2  CSV ingestion + company grouping  (`--dry-run`)
   [x] step 3  SQLite storage  (default run persists companies + connections)
-  [~] step 6a prioritization/tiering  (`--shortlist [--tier] [--limit N]`)
+  [x] step 6a prioritization/tiering  (`--shortlist [--tier] [--limit N]`)
+  [x] step 4a ATS slug auto-discovery  (`--discover-ats`)
   [ ] step 4  ATS job fetchers (Greenhouse / Lever / Ashby)
   [ ] step 5  Vertex/Gemini fit scoring
   [ ] step 6b SerpApi fallback
@@ -26,6 +27,7 @@ from dotenv import load_dotenv
 
 import config
 import db
+import discover
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 from prioritize import CompanyPriority, prioritize
 
@@ -49,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shortlist", action="store_true",
                    help="Print companies ranked by contacts + niche fit, then exit. "
                         "No database write, no external calls, no cost.")
+    p.add_argument("--discover-ats", action="store_true",
+                   help="Probe free public ATS APIs (Greenhouse/Lever/Ashby) to "
+                        "auto-find slugs for your top companies. MAKES NETWORK CALLS "
+                        "(free, no key). Proposes entries for company_ats_map.json.")
     p.add_argument("--source", default="greenhouse,lever,ashby",
                    help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
     p.add_argument("--db", default=str(config.DB_PATH),
@@ -175,6 +181,63 @@ def print_shortlist(result: IngestResult, tier: bool = False, limit: int | None 
     print()
 
 
+def run_discovery(result: IngestResult, tier: bool = False, limit: int | None = None) -> None:
+    """Probe free ATS APIs for the top-ranked companies and report coverage.
+
+    MAKES LIVE NETWORK CALLS to public ATS endpoints (free, no key, no quota).
+    """
+    ranked = prioritize(result, tier=tier)
+    # Skip non-employers (Self-employed, None, ...) — they can't have a board.
+    ranked = [it for it in ranked if it.normalized_name not in config.NON_EMPLOYERS]
+    if limit is None:
+        n = min(50, len(ranked))
+    elif limit <= 0:
+        n = len(ranked)
+    else:
+        n = min(limit, len(ranked))
+    targets = ranked[:n]
+
+    print("=" * 78)
+    print(f"ATS AUTO-DISCOVERY — probing {len(targets)} companies"
+          + (" (niche only)" if tier else "") + " on Greenhouse/Lever/Ashby")
+    print("Free public APIs, no key. This makes live network calls.")
+    print("=" * 78)
+
+    hits: list[discover.DiscoveryHit] = []
+    for i, it in enumerate(targets, 1):
+        hit = discover.probe_company(it.display_name)
+        if hit:
+            hits.append(hit)
+            mark = "✓ verified" if hit.verified else "? unverified"
+            print(f"[{i:>3}/{len(targets)}] {it.display_name:<32} -> "
+                  f"{hit.ats}:{hit.slug}  ({mark}; {hit.evidence})", flush=True)
+        else:
+            print(f"[{i:>3}/{len(targets)}] {it.display_name:<32} -> (no free ATS board found)",
+                  flush=True)
+
+    verified = [h for h in hits if h.verified]
+    unverified = [h for h in hits if not h.verified]
+    print("-" * 78)
+    print(f"Coverage: {len(hits)} of {len(targets)} have a free ATS board "
+          f"({len(verified)} verified, {len(unverified)} need confirming). "
+          f"The other {len(targets) - len(hits)} likely need SerpApi.")
+
+    def _snippet(items):
+        obj = {h.company: {"ats": h.ats, "slug": h.slug} for h in items}
+        return json.dumps(obj, indent=2, ensure_ascii=False)
+
+    if verified:
+        print("\nVerified — safe to paste into config/company_ats_map.json:")
+        for line in _snippet(verified).splitlines():
+            print("  " + line)
+    if unverified:
+        print("\nUnverified (Lever/Ashby expose no company name) — confirm the slug "
+              "in a browser before adding:")
+        for line in _snippet(unverified).splitlines():
+            print("  " + line)
+    print()
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -195,6 +258,10 @@ def main(argv=None) -> int:
 
     if args.shortlist:
         print_shortlist(result, tier=args.tier, limit=args.limit)
+        return 0
+
+    if args.discover_ats:
+        run_discovery(result, tier=args.tier, limit=args.limit)
         return 0
 
     if args.dry_run:

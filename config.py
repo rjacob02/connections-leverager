@@ -37,6 +37,15 @@ GEMINI_MODEL_FALLBACK = "gemini-2.5-flash-lite"   # used if 2.5-flash is rate-li
 # Minimum LLM match rating (1-10) to surface a job in the final report.
 MIN_MATCH_RATING = 7
 
+# "Companies" that aren't real employers — skipped during job discovery so they
+# don't waste ATS probes / SerpApi searches / LLM calls. Matched on normalized
+# name. Extend as needed.
+NON_EMPLOYERS = {
+    "none", "n/a", "na", "self-employed", "self employed", "freelance",
+    "freelancer", "independent", "independent consultant", "retired",
+    "unemployed", "student", "looking for opportunities", "open to work",
+}
+
 # ---------------------------------------------------------------------------
 # Rate limits — throttle EVERY outbound call, not only on failures.
 # (Enforcement is implemented in step 7's rate limiter; these are the knobs.)
@@ -52,6 +61,11 @@ SERPAPI_MIN_INTERVAL_S = 3600.0 / SERPAPI_PER_HOUR   # ~72s between calls
 
 # Public ATS APIs are unauthenticated & quota-free, but be polite.
 ATS_MIN_INTERVAL_S = 1.0
+# Slug auto-discovery probes many candidate slugs, so use a gentler interval
+# (these are CDN-backed public endpoints). ~3 requests/sec.
+ATS_PROBE_INTERVAL_S = 0.34
+# Min fuzzy name match (0-1) to treat a Greenhouse board as the right company.
+ATS_NAME_MATCH_MIN = 0.55
 
 # HTTP retry / backoff (for HTTP 429 and transient errors).
 HTTP_MAX_RETRIES = 5

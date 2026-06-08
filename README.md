@@ -33,6 +33,7 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | 2 | CSV ingestion + company grouping (`--dry-run`) | ✅ done |
 | 3 | SQLite storage (`db.py`) | ✅ done |
 | 6a | Prioritization / tiering (`prioritize.py`, `--shortlist`) | ✅ done |
+| 4a | ATS slug auto-discovery (`discover.py`, `--discover-ats`) | ✅ done |
 | 4 | ATS job fetchers — Greenhouse / Lever / Ashby (`jobs.py`) | ⏳ next |
 | 5 | Vertex/Gemini fit scoring (`scorer.py`) | ⏳ |
 | 6 | SerpApi fallback + prioritization/tiering | ⏳ |
@@ -146,6 +147,10 @@ venv/bin/python main.py
 venv/bin/python main.py --shortlist             # top companies overall
 venv/bin/python main.py --shortlist --tier      # niche only (pharma/health/AI-ML)
 venv/bin/python main.py --shortlist --limit 0   # all of them
+
+# Auto-discover free ATS slugs for your top companies (free public APIs, no key;
+# MAKES NETWORK CALLS). Proposes entries to paste into company_ats_map.json:
+venv/bin/python main.py --discover-ats --tier --limit 50
 ```
 
 Re-running after editing `company_aliases.json` is safe and idempotent: companies
