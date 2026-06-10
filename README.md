@@ -34,7 +34,8 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | 3 | SQLite storage (`db.py`) | ✅ done |
 | 6a | Prioritization / tiering (`prioritize.py`, `--shortlist`) | ✅ done |
 | 4a | ATS slug auto-discovery (`discover.py`, `--discover-ats`) | ✅ done |
-| 4 | ATS job fetchers — Greenhouse / Lever / Ashby (`jobs.py`) | ⏳ next |
+| 6b | SerpApi Google Jobs source (`jobs.py`, `--find-jobs`) | ✅ done |
+| 4 | ATS job fetchers — Greenhouse/Lever/Ashby | ⏸ deprioritized (≈no coverage for this list) |
 | 5 | Vertex/Gemini fit scoring (`scorer.py`) | ⏳ |
 | 6 | SerpApi fallback + prioritization/tiering | ⏳ |
 | 7 | Report + rate limiting + idempotency (`report.py`) | ⏳ |
@@ -151,7 +152,16 @@ venv/bin/python main.py --shortlist --limit 0   # all of them
 # Auto-discover free ATS slugs for your top companies (free public APIs, no key;
 # MAKES NETWORK CALLS). Proposes entries to paste into company_ats_map.json:
 venv/bin/python main.py --discover-ats --tier --limit 50
+
+# Find jobs via SerpApi Google Jobs (SPENDS SerpApi searches; needs SERPAPI_KEY
+# in .env). Caches entry-level candidates to data/serpapi_cache.json for scoring:
+venv/bin/python main.py --find-jobs --tier --limit 3    # quick smoke test (~9 searches)
+venv/bin/python main.py --find-jobs --tier              # full niche run (~384 searches)
 ```
+
+SerpApi spend: ~3 role-family searches per company. A full niche run (~128
+companies) ≈ 384 searches, so ~2 runs/month on the 1,000/month Starter plan.
+Searches are spent every run (idempotency saves only the LLM scoring step).
 
 Re-running after editing `company_aliases.json` is safe and idempotent: companies
 and connections are rebuilt, and any future job scores (keyed by URL) are

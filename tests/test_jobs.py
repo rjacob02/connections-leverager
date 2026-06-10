@@ -1,0 +1,82 @@
+"""Tests for the SerpApi Google Jobs source (offline — network injected)."""
+import pytest
+
+import jobs
+from jobs import JobPosting, SerpApiError, is_plausibly_entry_level, search_company
+
+# A trimmed SerpApi google_jobs response.
+SAMPLE = {
+    "jobs_results": [
+        {
+            "title": "Associate Machine Learning Engineer",
+            "company_name": "Moderna",
+            "location": "Cambridge, MA",
+            "via": "via LinkedIn",
+            "description": "Entry-level role on the ML platform team...",
+            "detected_extensions": {"posted_at": "3 days ago", "schedule_type": "Full-time"},
+            "apply_options": [{"title": "Apply on company site",
+                               "link": "https://careers.moderna.com/jobs/123"}],
+        },
+        {
+            "title": "Senior Staff Software Engineer",
+            "company_name": "Moderna",
+            "location": "Cambridge, MA",
+            "description": "10+ years of experience required...",
+            "apply_options": [{"title": "Apply", "link": "https://careers.moderna.com/jobs/999"}],
+        },
+    ]
+}
+
+
+def fake_get_json(response):
+    return lambda url, params: response
+
+
+def test_to_posting_uses_apply_link():
+    postings = search_company("Moderna", api_key="x",
+                              get_json=fake_get_json(SAMPLE),
+                              role_families=[{"key": "eng", "terms": "engineer"}])
+    assert all(isinstance(p, JobPosting) for p in postings)
+    first = next(p for p in postings if p.title.startswith("Associate"))
+    assert first.url == "https://careers.moderna.com/jobs/123"
+    assert first.source == "serpapi"
+    assert first.posted_at == "3 days ago"
+
+
+def test_job_url_synthetic_fallback_is_deterministic():
+    job = {"title": "Data Analyst", "location": "NYC"}   # no apply link / share link
+    u1 = jobs._job_url("Acme", job)
+    u2 = jobs._job_url("Acme", job)
+    assert u1 == u2 and u1.startswith("gjob:")
+
+
+def test_entry_level_filter():
+    assert is_plausibly_entry_level("Associate Machine Learning Engineer")
+    assert is_plausibly_entry_level("Software Engineer, New Grad")
+    assert is_plausibly_entry_level("Software Engineer")               # ambiguous -> kept
+    assert not is_plausibly_entry_level("Senior Software Engineer")
+    assert not is_plausibly_entry_level("Director of Data Science")
+    # Ambiguous title but description demands many years -> dropped.
+    assert not is_plausibly_entry_level("Software Engineer", "Requires 8+ years experience")
+
+
+def test_search_company_dedupes_across_families():
+    # Same response for every family -> the two jobs should appear once each.
+    families = [{"key": "a", "terms": "x"}, {"key": "b", "terms": "y"}]
+    postings = search_company("Moderna", api_key="x",
+                              get_json=fake_get_json(SAMPLE), role_families=families)
+    assert len({p.url for p in postings}) == len(postings) == 2
+
+
+def test_serpapi_error_raised_on_error_field():
+    bad = lambda url, params: {"error": "Invalid API key"}
+    with pytest.raises(SerpApiError):
+        search_company("Moderna", api_key="x", get_json=bad,
+                       role_families=[{"key": "a", "terms": "x"}])
+
+
+def test_no_results_error_is_treated_as_empty():
+    empty = lambda url, params: {"error": "Google Jobs hasn't returned any results for this query."}
+    postings = search_company("Obscure Co", api_key="x", get_json=empty,
+                              role_families=[{"key": "a", "terms": "x"}])
+    assert postings == []

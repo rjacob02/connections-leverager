@@ -17,6 +17,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 CSV_DIR = DATA_DIR / "csvs"            # drop one Connections.csv per friend here
 UPLOADS_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "job_search.db"
+SERPAPI_CACHE_PATH = DATA_DIR / "serpapi_cache.json"   # discovered postings, pre-scoring
 CONFIG_DIR = PROJECT_ROOT / "config"
 ATS_MAP_PATH = CONFIG_DIR / "company_ats_map.json"
 ALIASES_PATH = CONFIG_DIR / "company_aliases.json"   # variant name -> canonical name
@@ -59,7 +60,13 @@ SERPAPI_PER_HOUR = 200
 SERPAPI_PER_MONTH = 1000
 SERPAPI_MIN_INTERVAL_S = 3600.0 / SERPAPI_PER_HOUR   # 18s between calls (<=200/hr)
 # Safety cap on searches in a single run, so one batch can't drain the month.
-SERPAPI_MAX_PER_RUN = 300
+# ~128 niche companies x 3 role families = ~384, so 400 lets a full run finish.
+SERPAPI_MAX_PER_RUN = 400
+
+# Google Jobs search parameters (US nationwide).
+JOB_LOCATION = "United States"
+SERPAPI_HL = "en"   # interface language
+SERPAPI_GL = "us"   # country
 
 # Public ATS APIs are unauthenticated & quota-free, but be polite.
 ATS_MIN_INTERVAL_S = 1.0
@@ -119,6 +126,21 @@ ENTRY_LEVEL_INCLUDE = [
 SENIOR_EXCLUDE = [
     "senior", "staff", "principal", "lead", "manager", "director",
     "vp", "vice president", "head of", "architect",
+]
+# In an ambiguous-title role, this many+ years of required experience marks it
+# as not-entry-level (from the description), so we skip it before the LLM.
+SENIOR_YEARS_MIN = 5
+
+# Role-family queries for SerpApi Google Jobs. Each family = ONE search per
+# company (q = "<company> <terms>"). Tune the terms to your targets; adding a
+# family multiplies the per-run search spend.
+ROLE_FAMILIES = [
+    {"key": "eng",
+     "terms": "machine learning engineer OR AI engineer OR software engineer"},
+    {"key": "data",
+     "terms": "data scientist OR data analyst OR analytics engineer"},
+    {"key": "consulting",
+     "terms": "life sciences consultant OR technology consultant OR solutions engineer"},
 ]
 
 # ---------------------------------------------------------------------------

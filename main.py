@@ -6,9 +6,9 @@ Build status:
   [x] step 3  SQLite storage  (default run persists companies + connections)
   [x] step 6a prioritization/tiering  (`--shortlist [--tier] [--limit N]`)
   [x] step 4a ATS slug auto-discovery  (`--discover-ats`)
-  [ ] step 4  ATS job fetchers (Greenhouse / Lever / Ashby)
-  [ ] step 5  Vertex/Gemini fit scoring
-  [ ] step 6b SerpApi fallback
+  [~] step 4  ATS job fetchers — deprioritized (free ATS coverage ~nil here)
+  [x] step 6b SerpApi Google Jobs source  (`--find-jobs`)
+  [ ] step 5  Vertex/Gemini fit scoring  (NEXT)
   [ ] step 7  report + rate limiting + idempotency
 
 Until the later steps land, only `--dry-run` does real work (local, no
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -28,6 +29,7 @@ from dotenv import load_dotenv
 import config
 import db
 import discover
+import jobs
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 from prioritize import CompanyPriority, prioritize
 
@@ -55,6 +57,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Probe free public ATS APIs (Greenhouse/Lever/Ashby) to "
                         "auto-find slugs for your top companies. MAKES NETWORK CALLS "
                         "(free, no key). Proposes entries for company_ats_map.json.")
+    p.add_argument("--find-jobs", action="store_true",
+                   help="Search SerpApi Google Jobs for the prioritized companies, "
+                        "entry-level pre-filter, and cache candidates for scoring. "
+                        "SPENDS SerpApi SEARCHES (needs SERPAPI_KEY in .env). No LLM.")
     p.add_argument("--source", default="greenhouse,lever,ashby",
                    help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
     p.add_argument("--db", default=str(config.DB_PATH),
@@ -238,6 +244,83 @@ def run_discovery(result: IngestResult, tier: bool = False, limit: int | None = 
     print()
 
 
+def run_find_jobs(result: IngestResult, args) -> int:
+    """Search SerpApi for prioritized companies; cache entry-level candidates.
+
+    SPENDS SerpApi searches (live calls). Does NOT call the LLM or write the
+    jobs table — it writes a cache for the scoring step to consume so searches
+    aren't re-spent.
+    """
+    api_key = os.getenv("SERPAPI_KEY")
+    if not api_key:
+        print("error: SERPAPI_KEY not set. Add it to .env (see .env.example).", file=sys.stderr)
+        return 2
+
+    families = config.ROLE_FAMILIES
+    per_company = max(1, len(families))
+    ranked = [it for it in prioritize(result, tier=args.tier)
+              if it.normalized_name not in config.NON_EMPLOYERS]
+
+    if args.limit is None or args.limit <= 0:
+        n = len(ranked)
+    else:
+        n = min(args.limit, len(ranked))
+    budget_companies = config.SERPAPI_MAX_PER_RUN // per_company
+    capped = n > budget_companies
+    n = min(n, budget_companies)
+    targets = ranked[:n]
+
+    planned = n * per_company
+    eta_min = round(planned * config.SERPAPI_MIN_INTERVAL_S / 60)
+    print("=" * 78)
+    print(f"FIND JOBS via SerpApi — {n} companies"
+          + (" (niche only)" if args.tier else "") + f" x {per_company} role families "
+          f"= {planned} searches (~{eta_min} min, ~18s each).")
+    if capped:
+        print(f"NOTE: capped at {budget_companies} companies by SERPAPI_MAX_PER_RUN"
+              f"={config.SERPAPI_MAX_PER_RUN}.")
+    print("Only company name + role keywords + location are sent to SerpApi.")
+    print("=" * 78)
+
+    conn = db.connect(args.db)
+    existing = db.get_existing_job_urls(conn)
+    conn.close()
+
+    candidates: list[dict] = []
+    raw_total = el_total = new_total = searches = 0
+    try:
+        for i, it in enumerate(targets, 1):
+            postings = jobs.search_company(it.display_name, api_key)
+            searches += per_company
+            entry = [p for p in postings
+                     if jobs.is_plausibly_entry_level(p.title, p.description)]
+            fresh = [p for p in entry if p.url not in existing]
+            raw_total += len(postings)
+            el_total += len(entry)
+            new_total += len(fresh)
+            for p in fresh:
+                d = p.to_dict()
+                d["company_normalized"] = it.normalized_name
+                candidates.append(d)
+            print(f"[{i:>3}/{n}] {it.display_name:<30} raw {len(postings):>2} | "
+                  f"entry-level {len(entry):>2} | new {len(fresh):>2}", flush=True)
+    except jobs.SerpApiError as e:
+        print(f"\nSerpApi error after {searches} searches: {e}", file=sys.stderr)
+        print("Saving what was collected so far.", file=sys.stderr)
+
+    config.SERPAPI_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.SERPAPI_CACHE_PATH.write_text(json.dumps(candidates, indent=2, ensure_ascii=False))
+
+    print("-" * 78)
+    print(f"Searches spent : {searches}")
+    print(f"Raw postings   : {raw_total}")
+    print(f"Entry-level    : {el_total}")
+    print(f"Net-new cached : {new_total}  -> {config.SERPAPI_CACHE_PATH}")
+    print("Next (step 5): the scorer reads this cache, rates each with Gemini,")
+    print("and stores results — no SerpApi searches are re-spent.")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -263,6 +346,9 @@ def main(argv=None) -> int:
     if args.discover_ats:
         run_discovery(result, tier=args.tier, limit=args.limit)
         return 0
+
+    if args.find_jobs:
+        return run_find_jobs(result, args)
 
     if args.dry_run:
         print_dry_run(result, args.limit)
