@@ -36,9 +36,8 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | 4a | ATS slug auto-discovery (`discover.py`, `--discover-ats`) | ✅ done |
 | 6b | SerpApi Google Jobs source (`jobs.py`, `--find-jobs`) | ✅ done |
 | 4 | ATS job fetchers — Greenhouse/Lever/Ashby | ⏸ deprioritized (≈no coverage for this list) |
-| 5 | Vertex/Gemini fit scoring (`scorer.py`) | ⏳ |
-| 6 | SerpApi fallback + prioritization/tiering | ⏳ |
-| 7 | Report + rate limiting + idempotency (`report.py`) | ⏳ |
+| 5 | Vertex/Gemini fit scoring (`scorer.py`, `--score`) | ✅ done |
+| 7 | Report of matches (`report.py`, `--report`) | ✅ done |
 
 Until steps 3–7 land, only `--dry-run` does real work — and it makes **no
 external calls and spends no money**.
@@ -157,6 +156,13 @@ venv/bin/python main.py --discover-ats --tier --limit 50
 # in .env). Caches entry-level candidates to data/serpapi_cache.json for scoring:
 venv/bin/python main.py --find-jobs --tier --limit 3    # quick smoke test (~9 searches)
 venv/bin/python main.py --find-jobs --tier              # full niche run (~384 searches)
+
+# Score cached candidates with Gemini (Vertex AI; needs gcloud ADC + GCP_PROJECT).
+# Idempotent: only net-new job URLs are scored, so re-runs are cheap.
+venv/bin/python main.py --score
+
+# Write report.md of qualifying matches (local, no cost):
+venv/bin/python main.py --report
 ```
 
 SerpApi spend: ~3 role-family searches per company. A full niche run (~128

@@ -8,7 +8,8 @@ Build status:
   [x] step 4a ATS slug auto-discovery  (`--discover-ats`)
   [~] step 4  ATS job fetchers — deprioritized (free ATS coverage ~nil here)
   [x] step 6b SerpApi Google Jobs source  (`--find-jobs`)
-  [ ] step 5  Vertex/Gemini fit scoring  (NEXT)
+  [x] step 5  Vertex/Gemini fit scoring  (`--score`)
+  [x] step 7  report of matches  (`--report`)
   [ ] step 7  report + rate limiting + idempotency
 
 Until the later steps land, only `--dry-run` does real work (local, no
@@ -30,6 +31,8 @@ import config
 import db
 import discover
 import jobs
+import report as report_mod
+import scorer
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 from prioritize import CompanyPriority, prioritize
 
@@ -61,6 +64,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Search SerpApi Google Jobs for the prioritized companies, "
                         "entry-level pre-filter, and cache candidates for scoring. "
                         "SPENDS SerpApi SEARCHES (needs SERPAPI_KEY in .env). No LLM.")
+    p.add_argument("--score", action="store_true",
+                   help="Score cached candidates with Gemini (Vertex AI) and store "
+                        "results. COSTS LLM CALLS (needs gcloud ADC + GCP_PROJECT). "
+                        "Idempotent: only net-new job URLs are scored.")
+    p.add_argument("--report", action="store_true",
+                   help="Write report.md of qualifying matches from the DB. "
+                        "Local only, no cost.")
     p.add_argument("--source", default="greenhouse,lever,ashby",
                    help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
     p.add_argument("--db", default=str(config.DB_PATH),
@@ -321,8 +331,91 @@ def run_find_jobs(result: IngestResult, args) -> int:
     return 0
 
 
+def run_score(result: IngestResult, aliases: dict, args) -> int:
+    """Score cached SerpApi candidates with Gemini and store them.
+
+    COSTS LLM CALLS. Idempotent: skips job URLs already in the DB (already
+    scored), so re-runs only pay for net-new postings.
+    """
+    project = os.getenv("GCP_PROJECT") or config.GCP_PROJECT
+    if not project:
+        print("error: GCP_PROJECT not set. Run `gcloud auth application-default login`, "
+              "set the project, and put GCP_PROJECT in .env.", file=sys.stderr)
+        return 2
+    if not config.SERPAPI_CACHE_PATH.exists():
+        print(f"error: no candidate cache at {config.SERPAPI_CACHE_PATH}. "
+              "Run --find-jobs first.", file=sys.stderr)
+        return 2
+
+    candidates = json.loads(config.SERPAPI_CACHE_PATH.read_text())
+    conn = db.connect(args.db)
+    db.sync_companies_and_connections(conn, result, aliases)   # ensure company rows
+    existing = db.get_existing_job_urls(conn)
+
+    try:
+        generate = scorer.build_generate()
+    except scorer.ScorerError as e:
+        print(f"error: could not init Vertex client: {e}", file=sys.stderr)
+        conn.close()
+        return 2
+
+    todo = [c for c in candidates if c["url"] not in existing]
+    print("=" * 78)
+    print(f"SCORING {len(todo)} new candidates with {config.GEMINI_MODEL} "
+          f"({len(candidates) - len(todo)} already scored, skipped).")
+    print("=" * 78)
+
+    scored = good = errors = 0
+    for i, c in enumerate(todo, 1):
+        cid = db.get_company_id(conn, c.get("company_normalized", ""))
+        if cid is None:
+            continue
+        try:
+            fs = scorer.score_job(c["company"], c["title"], c.get("description", ""),
+                                  c.get("location", ""), generate)
+        except scorer.ScorerError as e:
+            errors += 1
+            print(f"[{i:>3}/{len(todo)}] {c['title'][:40]:<40} ERROR: {e}", flush=True)
+            continue
+        db.insert_job(conn, cid, job_title=c["title"], job_url=c["url"],
+                      source=c.get("source", "serpapi"), match_rating=fs.match_rating,
+                      is_good_match=fs.is_good_fit, is_entry_level=fs.is_entry_level,
+                      rationale=fs.rationale, suggested_angle=fs.suggested_angle)
+        existing.add(c["url"])
+        scored += 1
+        flag = "★ MATCH" if fs.qualifies else "       "
+        if fs.qualifies:
+            good += 1
+        print(f"[{i:>3}/{len(todo)}] {flag} {fs.match_rating:>2}/10 "
+              f"{c['company'][:14]:<14} {c['title'][:38]}", flush=True)
+
+    conn.close()
+    print("-" * 78)
+    print(f"Scored {scored} | qualifying matches (>= {config.MIN_MATCH_RATING}/10, "
+          f"entry-level, good fit): {good} | errors: {errors}")
+    print("Run `--report` to write report.md.")
+    return 0
+
+
+def run_report(args) -> int:
+    conn = db.connect(args.db)
+    try:
+        path, n = report_mod.write_report(conn)
+        md, _ = report_mod.build_report(conn)
+    finally:
+        conn.close()
+    print(md)
+    print("-" * 78)
+    print(f"Wrote {n} match(es) to {path}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+
+    # Report reads the DB only — no CSVs/ingest needed.
+    if args.report:
+        return run_report(args)
 
     csv_dir = Path(args.csv_dir)
     if not csv_dir.exists():
@@ -349,6 +442,9 @@ def main(argv=None) -> int:
 
     if args.find_jobs:
         return run_find_jobs(result, args)
+
+    if args.score:
+        return run_score(result, aliases, args)
 
     if args.dry_run:
         print_dry_run(result, args.limit)
