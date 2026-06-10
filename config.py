@@ -54,10 +54,12 @@ NON_EMPLOYERS = {
 GEMINI_RPM = 10
 GEMINI_MIN_INTERVAL_S = 60.0 / GEMINI_RPM
 
-# SerpApi free tier: 250 searches/month, 50/hour. Treat as scarce.
-SERPAPI_PER_HOUR = 50
-SERPAPI_PER_MONTH = 250
-SERPAPI_MIN_INTERVAL_S = 3600.0 / SERPAPI_PER_HOUR   # ~72s between calls
+# SerpApi Starter plan: 1,000 searches/month, 200/hour throughput.
+SERPAPI_PER_HOUR = 200
+SERPAPI_PER_MONTH = 1000
+SERPAPI_MIN_INTERVAL_S = 3600.0 / SERPAPI_PER_HOUR   # 18s between calls (<=200/hr)
+# Safety cap on searches in a single run, so one batch can't drain the month.
+SERPAPI_MAX_PER_RUN = 300
 
 # Public ATS APIs are unauthenticated & quota-free, but be polite.
 ATS_MIN_INTERVAL_S = 1.0
