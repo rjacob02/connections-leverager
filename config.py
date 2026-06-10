@@ -64,8 +64,12 @@ ATS_MIN_INTERVAL_S = 1.0
 # Slug auto-discovery probes many candidate slugs, so use a gentler interval
 # (these are CDN-backed public endpoints). ~3 requests/sec.
 ATS_PROBE_INTERVAL_S = 0.34
-# Min fuzzy name match (0-1) to treat a Greenhouse board as the right company.
-ATS_NAME_MATCH_MIN = 0.55
+# Fuzzy name-match thresholds (0-1) for trusting a Greenhouse board is the
+# right company. MIN applies when the slug came from the FULL company name;
+# STRONG is required when the slug is a generic first-token guess (e.g. the
+# "charles" board is NOT Charles Schwab). This guards against false positives.
+ATS_NAME_MATCH_MIN = 0.6
+ATS_NAME_MATCH_STRONG = 0.8
 
 # HTTP retry / backoff (for HTTP 429 and transient errors).
 HTTP_MAX_RETRIES = 5

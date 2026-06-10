@@ -39,8 +39,14 @@ _USER_AGENT = "ConnectionsLeverager/0.1 (personal job search; non-commercial)"
 # ---------------------------------------------------------------------------
 # Candidate slug generation
 # ---------------------------------------------------------------------------
-def candidate_slugs(display_name: str) -> list[str]:
-    """Guess plausible ATS slugs from a company name, most-likely first."""
+def candidate_slugs(display_name: str) -> list[tuple[str, bool]]:
+    """Guess plausible ATS slugs from a company name, most-likely first.
+
+    Returns (slug, is_full) tuples. `is_full` marks slugs derived from the WHOLE
+    name (joined/hyphenated) vs. a generic first-token guess — the verifier
+    trusts full-name slugs more, since first-token slugs ("charles", "icon")
+    collide with unrelated companies.
+    """
     base = normalize_company(display_name) or (display_name or "").lower()
     tokens = [t for t in base.split() if t not in {"and", "&"}]
     if not tokens:
@@ -48,11 +54,13 @@ def candidate_slugs(display_name: str) -> list[str]:
     joined = "".join(tokens)          # "purduepharma"
     hyphen = "-".join(tokens)         # "purdue-pharma"
     first = tokens[0]                 # "purdue"
-    out: list[str] = []
-    for cand in (joined, hyphen, first):
+    out: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+    for cand, is_full in ((joined, True), (hyphen, True), (first, False)):
         cand = re.sub(r"[^a-z0-9-]", "", cand)
-        if cand and cand not in out:
-            out.append(cand)
+        if cand and cand not in seen:
+            seen.add(cand)
+            out.append((cand, is_full))
     return out
 
 
@@ -114,19 +122,30 @@ def _name_match(a: str, b: str) -> float:
     ).ratio()
 
 
-def _probe_greenhouse(slug, company, get_json) -> Optional[DiscoveryHit]:
+def _probe_greenhouse(slug, company, get_json, is_full) -> Optional[DiscoveryHit]:
     data = get_json(GREENHOUSE_URL.format(slug=slug))
     if not isinstance(data, dict) or "name" not in data:
         return None
     board_name = str(data.get("name") or "")
     conf = _name_match(company, board_name)
-    if conf < config.ATS_NAME_MATCH_MIN:
-        return None  # a board exists but looks like a different company
-    return DiscoveryHit(company, "greenhouse", slug, round(conf, 2), True,
+    # First-token slugs need a STRONG match (else "charles" matches Charles
+    # Schwab). Full-name slugs are accepted at the lower MIN threshold.
+    if is_full:
+        if conf < config.ATS_NAME_MATCH_MIN:
+            return None
+        verified = conf >= config.ATS_NAME_MATCH_STRONG or conf >= 0.7
+    else:
+        if conf < config.ATS_NAME_MATCH_STRONG:
+            return None
+        verified = True
+    return DiscoveryHit(company, "greenhouse", slug, round(conf, 2), verified,
                         f'board "{board_name}"')
 
 
-def _probe_lever(slug, company, get_json) -> Optional[DiscoveryHit]:
+def _probe_lever(slug, company, get_json, is_full) -> Optional[DiscoveryHit]:
+    # Lever exposes no company name to verify, so only trust full-name slugs.
+    if not is_full:
+        return None
     data = get_json(LEVER_URL.format(slug=slug))
     if not isinstance(data, list) or not data:
         return None
@@ -136,7 +155,9 @@ def _probe_lever(slug, company, get_json) -> Optional[DiscoveryHit]:
                         f"{len(data)} postings (name unverified)")
 
 
-def _probe_ashby(slug, company, get_json) -> Optional[DiscoveryHit]:
+def _probe_ashby(slug, company, get_json, is_full) -> Optional[DiscoveryHit]:
+    if not is_full:
+        return None
     data = get_json(ASHBY_URL.format(slug=slug))
     if not isinstance(data, dict):
         return None
@@ -156,9 +177,9 @@ def probe_company(company: str,
     name. A verified Greenhouse hit short-circuits immediately.
     """
     best: Optional[DiscoveryHit] = None
-    for slug in candidate_slugs(company):
+    for slug, is_full in candidate_slugs(company):
         for prober in (_probe_greenhouse, _probe_lever, _probe_ashby):
-            hit = prober(slug, company, get_json)
+            hit = prober(slug, company, get_json, is_full)
             if hit is None:
                 continue
             if hit.verified:

@@ -9,9 +9,12 @@ def fake(mapping):
 
 
 def test_candidate_slugs():
-    assert candidate_slugs("Purdue Pharma") == ["purduepharma", "purdue-pharma", "purdue"]
+    # (slug, is_full): joined/hyphen are full-name; first-token is not.
+    assert candidate_slugs("Purdue Pharma") == [
+        ("purduepharma", True), ("purdue-pharma", True), ("purdue", False)]
     # "&"/"and" tokens dropped.
-    assert candidate_slugs("Johnson & Johnson") == ["johnsonjohnson", "johnson-johnson", "johnson"]
+    assert candidate_slugs("Johnson & Johnson") == [
+        ("johnsonjohnson", True), ("johnson-johnson", True), ("johnson", False)]
     assert candidate_slugs("") == []
 
 
@@ -27,6 +30,21 @@ def test_greenhouse_board_for_different_company_is_rejected():
     mapping = {GREENHOUSE_URL.format(slug="intuitive"): {"name": "Acme Widgets Co"}}
     hit = probe_company("Intuitive Surgical", get_json=fake(mapping))
     assert hit is None   # name mismatch -> not accepted, no other ATS present
+
+
+def test_first_token_false_positive_is_rejected():
+    # The real bug we saw: a board literally named "charles" is NOT Charles
+    # Schwab. "charles" is a first-token slug, so it needs a STRONG match.
+    mapping = {GREENHOUSE_URL.format(slug="charles"): {"name": "charles"}}
+    hit = probe_company("Charles Schwab", get_json=fake(mapping))
+    assert hit is None
+
+
+def test_first_token_lever_hit_is_skipped():
+    # A Lever board at a first-token slug of a multi-word company is unverifiable
+    # and must be skipped (no name to confirm against).
+    mapping = {LEVER_URL.format(slug="foo"): [{"hostedUrl": "https://jobs.lever.co/foo/1"}]}
+    assert probe_company("Foo Bar", get_json=fake(mapping)) is None
 
 
 def test_lever_fallback_is_unverified():
