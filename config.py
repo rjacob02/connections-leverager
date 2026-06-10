@@ -124,7 +124,7 @@ ENTRY_LEVEL_INCLUDE = [
     "university", "campus", "rotational", "apprentice",
 ]
 SENIOR_EXCLUDE = [
-    "senior", "staff", "principal", "lead", "manager", "director",
+    "senior", "sr", "staff", "principal", "lead", "manager", "director",
     "vp", "vice president", "head of", "architect",
 ]
 # In an ambiguous-title role, this many+ years of required experience marks it

@@ -55,6 +55,7 @@ def test_entry_level_filter():
     assert is_plausibly_entry_level("Software Engineer, New Grad")
     assert is_plausibly_entry_level("Software Engineer")               # ambiguous -> kept
     assert not is_plausibly_entry_level("Senior Software Engineer")
+    assert not is_plausibly_entry_level("Sr AI/ Machine Learning Engineer")   # abbrev
     assert not is_plausibly_entry_level("Director of Data Science")
     # Ambiguous title but description demands many years -> dropped.
     assert not is_plausibly_entry_level("Software Engineer", "Requires 8+ years experience")
