@@ -176,6 +176,11 @@ def same_employer(expected_norm: str, employer: str,
     a, b = set(expected_norm.split()), set(emp.split())
     if a and b and (a <= b or b <= a):       # subsidiary / variant
         return True
+    # Prefix match for trading-name suffixes ("Moderna" vs "ModernaTX"), with a
+    # length guard so short names don't over-match ("SAP" vs "Sapient").
+    if min(len(expected_norm), len(emp)) >= 5 and (
+            emp.startswith(expected_norm) or expected_norm.startswith(emp)):
+        return True
     return difflib.SequenceMatcher(None, expected_norm, emp).ratio() >= 0.9
 
 

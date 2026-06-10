@@ -54,6 +54,10 @@ def test_same_employer_keeps_company_and_subsidiary_drops_others():
     assert not same_employer(ingest.normalize_company("SAP"), "InfoVision Inc")
     # Empty employer -> keep (can't verify).
     assert same_employer(ingest.normalize_company("SAP"), "")
+    # Trading-name suffix kept via prefix ("Moderna" vs "ModernaTX")...
+    assert same_employer(ingest.normalize_company("Moderna"), "ModernaTX")
+    # ...but the length guard stops short names over-matching ("SAP" vs "Sapient").
+    assert not same_employer(ingest.normalize_company("SAP"), "Sapient")
 
 
 def test_same_employer_is_alias_aware():
