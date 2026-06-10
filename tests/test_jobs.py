@@ -1,8 +1,10 @@
 """Tests for the SerpApi Google Jobs source (offline — network injected)."""
 import pytest
 
+import ingest
 import jobs
-from jobs import JobPosting, SerpApiError, is_plausibly_entry_level, search_company
+from jobs import (JobPosting, SerpApiError, is_plausibly_entry_level,
+                  same_employer, search_company)
 
 # A trimmed SerpApi google_jobs response.
 SAMPLE = {
@@ -41,6 +43,25 @@ def test_to_posting_uses_apply_link():
     assert first.url == "https://careers.moderna.com/jobs/123"
     assert first.source == "serpapi"
     assert first.posted_at == "3 days ago"
+    assert first.employer == "Moderna"      # actual employer captured
+
+
+def test_same_employer_keeps_company_and_subsidiary_drops_others():
+    # Exact and subsidiary (token containment) match.
+    assert same_employer(ingest.normalize_company("SAP"), "SAP")
+    assert same_employer(ingest.normalize_company("SAP"), "SAP America")
+    # A staffing firm surfaced by an "SAP ..." query is NOT at SAP -> dropped.
+    assert not same_employer(ingest.normalize_company("SAP"), "InfoVision Inc")
+    # Empty employer -> keep (can't verify).
+    assert same_employer(ingest.normalize_company("SAP"), "")
+
+
+def test_same_employer_is_alias_aware():
+    amap = {"J.P. Morgan": "JPMorgan Chase & Co."}
+    lookup = {ingest.normalize_company(k): v for k, v in amap.items()}
+    lookup[ingest.normalize_company("JPMorgan Chase & Co.")] = "JPMorgan Chase & Co."
+    expected = ingest.normalize_company("JPMorgan Chase & Co.")
+    assert same_employer(expected, "J.P. Morgan", lookup)
 
 
 def test_job_url_synthetic_fallback_is_deterministic():

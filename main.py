@@ -27,6 +27,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+load_dotenv()  # before importing config, so config.GCP_* / keys see .env
+
 import config
 import db
 import discover
@@ -35,8 +37,6 @@ import report as report_mod
 import scorer
 from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
 from prioritize import CompanyPriority, prioritize
-
-load_dotenv()  # load .env if present; harmless if absent
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -254,7 +254,7 @@ def run_discovery(result: IngestResult, tier: bool = False, limit: int | None = 
     print()
 
 
-def run_find_jobs(result: IngestResult, args) -> int:
+def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     """Search SerpApi for prioritized companies; cache entry-level candidates.
 
     SPENDS SerpApi searches (live calls). Does NOT call the LLM or write the
@@ -297,23 +297,28 @@ def run_find_jobs(result: IngestResult, args) -> int:
     conn.close()
 
     candidates: list[dict] = []
-    raw_total = el_total = new_total = searches = 0
+    raw_total = atco_total = el_total = new_total = searches = 0
     try:
         for i, it in enumerate(targets, 1):
             postings = jobs.search_company(it.display_name, api_key)
             searches += per_company
-            entry = [p for p in postings
+            # Keep only postings actually AT this company (drop cross-company noise).
+            atco = [p for p in postings
+                    if jobs.same_employer(it.normalized_name, p.employer, aliases)]
+            entry = [p for p in atco
                      if jobs.is_plausibly_entry_level(p.title, p.description)]
             fresh = [p for p in entry if p.url not in existing]
             raw_total += len(postings)
+            atco_total += len(atco)
             el_total += len(entry)
             new_total += len(fresh)
             for p in fresh:
                 d = p.to_dict()
                 d["company_normalized"] = it.normalized_name
                 candidates.append(d)
-            print(f"[{i:>3}/{n}] {it.display_name:<30} raw {len(postings):>2} | "
-                  f"entry-level {len(entry):>2} | new {len(fresh):>2}", flush=True)
+            print(f"[{i:>3}/{n}] {it.display_name:<28} raw {len(postings):>2} | "
+                  f"at-co {len(atco):>2} | entry {len(entry):>2} | new {len(fresh):>2}",
+                  flush=True)
     except jobs.SerpApiError as e:
         print(f"\nSerpApi error after {searches} searches: {e}", file=sys.stderr)
         print("Saving what was collected so far.", file=sys.stderr)
@@ -324,6 +329,7 @@ def run_find_jobs(result: IngestResult, args) -> int:
     print("-" * 78)
     print(f"Searches spent : {searches}")
     print(f"Raw postings   : {raw_total}")
+    print(f"At this company: {atco_total}  (dropped {raw_total - atco_total} cross-company)")
     print(f"Entry-level    : {el_total}")
     print(f"Net-new cached : {new_total}  -> {config.SERPAPI_CACHE_PATH}")
     print("Next (step 5): the scorer reads this cache, rates each with Gemini,")
@@ -441,7 +447,7 @@ def main(argv=None) -> int:
         return 0
 
     if args.find_jobs:
-        return run_find_jobs(result, args)
+        return run_find_jobs(result, aliases, args)
 
     if args.score:
         return run_score(result, aliases, args)

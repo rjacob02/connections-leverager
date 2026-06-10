@@ -14,6 +14,7 @@ No connection names, positions, or friend data ever leave the machine.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import re
 import time
@@ -21,6 +22,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable, Optional
 
 import config
+from ingest import resolve_company
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 
@@ -32,6 +34,7 @@ class SerpApiError(Exception):
 @dataclass
 class JobPosting:
     company: str             # the company we searched for (display name)
+    employer: str            # the posting's actual employer (company_name)
     title: str
     url: str                 # stable unique key for idempotency
     location: str
@@ -128,6 +131,7 @@ def _to_posting(company: str, job: dict) -> JobPosting:
     ext = job.get("detected_extensions") or {}
     return JobPosting(
         company=company,
+        employer=(job.get("company_name") or "").strip(),
         title=(job.get("title") or "").strip(),
         url=_job_url(company, job),
         location=(job.get("location") or "").strip(),
@@ -149,6 +153,30 @@ def _has_phrase(text: str, phrase: str) -> bool:
 def _max_years_required(text: str) -> Optional[int]:
     yrs = [int(m) for m in re.findall(r"(\d{1,2})\s*\+?\s*years?", text)]
     return max(yrs) if yrs else None
+
+
+def same_employer(expected_norm: str, employer: str,
+                  aliases: Optional[dict] = None) -> bool:
+    """Does a posting's employer match the company we searched for?
+
+    Google Jobs returns any posting matching the query terms, including roles at
+    OTHER companies (e.g. staffing firms) that merely mention the company. Since
+    the whole point is a referral from someone AT that company, we keep a posting
+    only when its employer resolves to the same normalized company (alias-aware),
+    allowing subsidiaries via token containment. Empty employer -> keep (rare).
+    """
+    if not employer:
+        return True
+    resolved = resolve_company(employer, aliases or {})
+    if resolved is None:
+        return True
+    emp = resolved[0]
+    if emp == expected_norm:
+        return True
+    a, b = set(expected_norm.split()), set(emp.split())
+    if a and b and (a <= b or b <= a):       # subsidiary / variant
+        return True
+    return difflib.SequenceMatcher(None, expected_norm, emp).ratio() >= 0.9
 
 
 def is_plausibly_entry_level(title: str, description: str = "") -> bool:

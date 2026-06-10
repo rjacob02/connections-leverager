@@ -11,6 +11,7 @@ The model call is injectable (`generate`), so scoring logic is testable offline.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -126,8 +127,10 @@ def build_generate(project: Optional[str] = None, location: Optional[str] = None
     from google import genai
     from google.genai import types
 
-    project = project or config.GCP_PROJECT
-    location = location or config.GCP_LOCATION
+    # Read env at call time: config captured these at import, possibly before
+    # .env was loaded.
+    project = project or os.getenv("GCP_PROJECT") or config.GCP_PROJECT
+    location = location or os.getenv("GCP_LOCATION") or config.GCP_LOCATION
     if not project:
         raise ScorerError("GCP_PROJECT is not set (see .env / gcloud setup).")
 
