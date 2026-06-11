@@ -94,6 +94,27 @@ def test_search_company_dedupes_across_families():
     assert len({p.url for p in postings}) == len(postings) == 2
 
 
+def test_http_get_json_retries_transient_timeout(monkeypatch):
+    import requests
+    calls = {"n": 0}
+
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"ok": True}
+
+    def fake_get(url, params=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise requests.exceptions.Timeout("read timed out")
+        return FakeResp()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(jobs.time, "sleep", lambda *a, **k: None)
+    assert jobs.http_get_json("https://serpapi.com/search.json", {}) == {"ok": True}
+    assert calls["n"] == 3   # two timeouts retried, succeeded on the third
+
+
 def test_serpapi_error_raised_on_error_field():
     bad = lambda url, params: {"error": "Invalid API key"}
     with pytest.raises(SerpApiError):

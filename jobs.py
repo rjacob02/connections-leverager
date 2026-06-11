@@ -59,6 +59,7 @@ def http_get_json(url: str, params: dict) -> Optional[dict]:
     global _last_call
     import requests
 
+    last_err = None
     for attempt in range(config.HTTP_MAX_RETRIES):
         wait = config.SERPAPI_MIN_INTERVAL_S - (time.monotonic() - _last_call)
         if wait > 0:
@@ -67,18 +68,20 @@ def http_get_json(url: str, params: dict) -> Optional[dict]:
         try:
             resp = requests.get(url, params=params, timeout=config.HTTP_TIMEOUT_S)
         except requests.RequestException as e:
-            raise SerpApiError(f"network error: {e}") from e
-        if resp.status_code == 429:
+            # Transient network blip (timeout/connection reset) — retry with backoff
+            # rather than aborting the whole run.
+            last_err = e
             time.sleep(config.HTTP_BACKOFF_BASE_S ** attempt)
             continue
-        if 500 <= resp.status_code < 600:
+        if resp.status_code == 429 or 500 <= resp.status_code < 600:
+            last_err = f"HTTP {resp.status_code}"
             time.sleep(config.HTTP_BACKOFF_BASE_S ** attempt)
             continue
         try:
             return resp.json()
         except ValueError:
             raise SerpApiError(f"non-JSON response (HTTP {resp.status_code})")
-    raise SerpApiError("exhausted retries (rate limited or server error)")
+    raise SerpApiError(f"exhausted retries ({last_err})")
 
 
 def _serpapi_search(q: str, location: str, api_key: str,
