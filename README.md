@@ -27,20 +27,17 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 
 ## Build status
 
-| Step | What | State |
+| Stage | Module | Command |
 |------|------|-------|
-| 1 | Project scaffold + git + venv + requirements | ✅ done |
-| 2 | CSV ingestion + company grouping (`--dry-run`) | ✅ done |
-| 3 | SQLite storage (`db.py`) | ✅ done |
-| 6a | Prioritization / tiering (`prioritize.py`, `--shortlist`) | ✅ done |
-| 4a | ATS slug auto-discovery (`discover.py`, `--discover-ats`) | ✅ done |
-| 6b | SerpApi Google Jobs source (`jobs.py`, `--find-jobs`) | ✅ done |
-| 4 | ATS job fetchers — Greenhouse/Lever/Ashby | ⏸ deprioritized (≈no coverage for this list) |
-| 5 | Vertex/Gemini fit scoring (`scorer.py`, `--score`) | ✅ done |
-| 7 | Report of matches (`report.py`, `--report`) | ✅ done |
+| Ingest CSVs + group by company | `ingest.py` | `--dry-run` |
+| Store companies/connections (SQLite, idempotent) | `db.py` | (default run) |
+| Prioritize by contacts + niche fit | `prioritize.py` | `--shortlist` |
+| Find open jobs (SerpApi Google Jobs, resumable) | `jobs.py` | `--find-jobs` |
+| LLM fit-scoring (Gemini 2.5 Flash / Vertex AI) | `scorer.py` | `--score` |
+| Report of matches + intro paths | `report.py` | `--report` |
 
-Until steps 3–7 land, only `--dry-run` does real work — and it makes **no
-external calls and spends no money**.
+`--dry-run` and `--shortlist` make **no external calls and spend no money**;
+`--find-jobs` spends SerpApi searches; `--score` spends Gemini (Vertex) tokens.
 
 ## Setup
 
@@ -85,23 +82,6 @@ retired; this tool uses `gemini-2.5-flash` (falling back to
 
 > ⚠️ `gcloud` is **not currently installed** on this machine — install it before
 > running the scorer step.
-
-### Fill in the ATS slug map (for free job sources)
-
-Company name → ATS slug isn't automatic. Edit **`config/company_ats_map.json`**
-for your priority companies. `ats` is one of `greenhouse` | `lever` | `ashby`;
-`slug` is the company's job-board slug in that ATS:
-
-```json
-{
-  "Veeva Systems": { "ats": "greenhouse", "slug": "veeva" }
-}
-```
-
-Find the slug from a company's public job board URL, e.g.
-`boards.greenhouse.io/<slug>`, `jobs.lever.co/<slug>`,
-`jobs.ashbyhq.com/<slug>`. Companies not in the map fall through to the optional
-SerpApi source.
 
 ### Company-name normalization (handling variants)
 
@@ -162,10 +142,6 @@ venv/bin/python main.py --shortlist             # top companies overall
 venv/bin/python main.py --shortlist --tier      # niche only (pharma/health/AI-ML)
 venv/bin/python main.py --shortlist --limit 0   # all of them
 
-# Auto-discover free ATS slugs for your top companies (free public APIs, no key;
-# MAKES NETWORK CALLS). Proposes entries to paste into company_ats_map.json:
-venv/bin/python main.py --discover-ats --tier --limit 50
-
 # Find jobs via SerpApi Google Jobs (SPENDS SerpApi searches; needs SERPAPI_KEY
 # in .env). Caches entry-level candidates to data/serpapi_cache.json for scoring:
 venv/bin/python main.py --find-jobs --tier --limit 3    # quick smoke test (~9 searches)
@@ -192,7 +168,6 @@ Full CLI:
 ```
 --dry-run         ingest + print company→contacts map (no DB write, no cost)
 --shortlist       rank companies by contacts + niche fit
---discover-ats    probe free ATS APIs for slugs (network, no key)
 --find-jobs       search SerpApi, cache candidates (spends searches; resumable)
 --score           score cached candidates with Gemini (needs gcloud/GCP_PROJECT)
 --report          write report.md of qualifying matches (DB only, no cost)
@@ -217,10 +192,16 @@ Tests run against synthetic fixtures in `tests/fixtures/` (no real personal data
 
 ```
 config.py                  paths, rate limits, model IDs, candidate profile
-ingest.py                  CSV parsing, company normalization, grouping  [step 2]
+ingest.py                  CSV parsing, company normalization, grouping
+prioritize.py              rank companies by contacts + niche fit
+jobs.py                    SerpApi Google Jobs source
+scorer.py                  Gemini (Vertex AI) fit-scoring
+report.py                  report.md of qualifying matches
 main.py                    CLI orchestrator
-config/company_ats_map.json  company → ATS slug map (you fill this in)
+profile.md                 your résumé (gitignored) — drives scoring
+config/company_aliases.json  variant → canonical company-name map
+config/target_companies.json extra companies to search (no connection needed)
 data/csvs/                 your friends' Connections.csv exports (gitignored)
-data/job_search.db         SQLite store (gitignored)            [step 3]
+data/job_search.db         SQLite store (gitignored)
 tests/                     fixtures + tests
 ```

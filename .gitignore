@@ -26,8 +26,7 @@ report.md
 # --- Your résumé (PII) drives LLM scoring but stays local ---
 profile.md
 
-# --- Optional: uncomment to keep your company maps private ---
-# config/company_ats_map.json
+# --- Optional: uncomment to keep your alias map private ---
 # config/company_aliases.json
 
 # --- macOS ---

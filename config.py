@@ -68,16 +68,6 @@ JOB_LOCATION = "United States"
 SERPAPI_HL = "en"   # interface language
 SERPAPI_GL = "us"   # country
 
-# Public ATS APIs are unauthenticated & quota-free, but be polite. Slug
-# auto-discovery probes many candidate slugs (CDN-backed endpoints), ~3 req/sec.
-ATS_PROBE_INTERVAL_S = 0.34
-# Fuzzy name-match thresholds (0-1) for trusting a Greenhouse board is the
-# right company. MIN applies when the slug came from the FULL company name;
-# STRONG is required when the slug is a generic first-token guess (e.g. the
-# "charles" board is NOT Charles Schwab). This guards against false positives.
-ATS_NAME_MATCH_MIN = 0.6
-ATS_NAME_MATCH_STRONG = 0.8
-
 # HTTP retry / backoff (for HTTP 429 and transient errors).
 HTTP_MAX_RETRIES = 5
 HTTP_BACKOFF_BASE_S = 2.0        # delay = HTTP_BACKOFF_BASE_S ** attempt

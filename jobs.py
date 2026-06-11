@@ -1,9 +1,8 @@
-"""Step 4 / 6b: job discovery via SerpApi Google Jobs (the primary source).
+"""Job discovery via SerpApi Google Jobs.
 
-Why SerpApi: the company list skews enterprise/pharma, which mostly isn't on
-the free Greenhouse/Lever/Ashby APIs (auto-discovery confirmed ~1 hit in 50).
-SerpApi's Google Jobs engine takes a company NAME (no slug) and covers any
-employer. Paid Starter plan: 1,000 searches/month, 200/hour.
+Why SerpApi: the company list skews enterprise/pharma, which mostly isn't on the
+free public ATS APIs. SerpApi's Google Jobs engine takes a company NAME (no slug)
+and covers any employer. Paid Starter plan: 1,000 searches/month, 200/hour.
 
 This module is a pluggable source: `search_company()` returns normalized
 JobPosting objects. It does NOT score (that's scorer.py) or store (db.py). The
