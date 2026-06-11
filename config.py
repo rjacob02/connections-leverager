@@ -174,7 +174,11 @@ def load_candidate_profile() -> str:
     """
     try:
         if PROFILE_PATH.exists():
-            text = PROFILE_PATH.read_text(encoding="utf-8").strip()
+            import re
+            raw = PROFILE_PATH.read_text(encoding="utf-8")
+            # Strip HTML comments (the file's instructions) so only the résumé
+            # reaches the model.
+            text = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL).strip()
             if text:
                 return text
     except OSError:
