@@ -71,6 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prefilter", action="store_true",
                    help="Apply the cheap senior-title pre-filter before caching. "
                         "Default off: send all at-company postings to the LLM to judge.")
+    p.add_argument("--fresh", action="store_true",
+                   help="Start --find-jobs over, ignoring any resumable cache "
+                        "(re-searches everything). Default resumes where it left off.")
     p.add_argument("--score", action="store_true",
                    help="Score cached candidates with Gemini (Vertex AI) and store "
                         "results. COSTS LLM CALLS (needs gcloud ADC + GCP_PROJECT). "
@@ -261,6 +264,28 @@ def run_discovery(result: IngestResult, tier: bool = False, limit: int | None = 
     print()
 
 
+def _load_cache(path: Path):
+    """Return (searched_keys:set, candidates:list) from the cache; resilient to
+    the legacy flat-list format and missing/corrupt files."""
+    if not path.exists():
+        return set(), []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except (json.JSONDecodeError, OSError):
+        return set(), []
+    if isinstance(data, dict):
+        return set(data.get("searched", [])), list(data.get("candidates", []))
+    if isinstance(data, list):           # legacy: just candidates, nothing searched
+        return set(), list(data)
+    return set(), []
+
+
+def _save_cache(path: Path, searched: set, candidates: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"searched": sorted(searched), "candidates": candidates},
+                               indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     """Search SerpApi for prioritized companies; cache entry-level candidates.
 
@@ -285,14 +310,19 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     rest = [it for it in ranked if it.normalized_name not in result.targets]
     ranked = tgt + rest
 
+    # Resume: skip companies already searched in a prior (possibly interrupted) run.
+    searched, candidates = (set(), []) if args.fresh else _load_cache(config.SERPAPI_CACHE_PATH)
+    already = len(searched)
+    pending = [it for it in ranked if it.normalized_name not in searched]
+
     if args.limit is None or args.limit <= 0:
-        n = len(ranked)
+        n = len(pending)
     else:
-        n = min(args.limit, len(ranked))
+        n = min(args.limit, len(pending))
     budget_companies = config.SERPAPI_MAX_PER_RUN // per_company
     capped = n > budget_companies
     n = min(n, budget_companies)
-    to_process = ranked[:n]
+    to_process = pending[:n]
 
     planned = n * per_company
     eta_min = round(planned * config.SERPAPI_MIN_INTERVAL_S / 60)
@@ -300,11 +330,13 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     print(f"FIND JOBS via SerpApi — {n} companies"
           + (" (niche + targets)" if args.tier else "") + f" x {per_company} role families "
           f"= {planned} searches (~{eta_min} min, ~18s each).")
+    if already:
+        print(f"Resuming: {already} companies already searched; {len(pending)} remaining.")
     if tgt:
         print(f"Including {len(tgt)} target company(ies) regardless of connections.")
     if capped:
-        print(f"NOTE: capped at {budget_companies} companies by SERPAPI_MAX_PER_RUN"
-              f"={config.SERPAPI_MAX_PER_RUN}.")
+        print(f"NOTE: capped at {budget_companies} companies/run by SERPAPI_MAX_PER_RUN"
+              f"={config.SERPAPI_MAX_PER_RUN}. Re-run to continue.")
     print("Pre-filter: " + ("light senior-title filter ON" if args.prefilter
                             else "OFF — the LLM judges entry-level"))
     print("Only company name + role keywords + location are sent to SerpApi.")
@@ -313,8 +345,8 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     conn = db.connect(args.db)
     existing = db.get_existing_job_urls(conn)
     conn.close()
+    cached_urls = {c.get("url") for c in candidates}
 
-    candidates: list[dict] = []
     raw_total = atco_total = new_total = searches = 0
     try:
         for i, it in enumerate(to_process, 1):
@@ -325,7 +357,7 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
                     if jobs.same_employer(it.normalized_name, p.employer, aliases)]
             kept = ([p for p in atco if jobs.is_plausibly_entry_level(p.title, p.description)]
                     if args.prefilter else atco)
-            fresh = [p for p in kept if p.url not in existing]
+            fresh = [p for p in kept if p.url not in existing and p.url not in cached_urls]
             raw_total += len(postings)
             atco_total += len(atco)
             new_total += len(fresh)
@@ -333,23 +365,25 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
                 d = p.to_dict()
                 d["company_normalized"] = it.normalized_name
                 candidates.append(d)
+                cached_urls.add(p.url)
+            searched.add(it.normalized_name)
+            _save_cache(config.SERPAPI_CACHE_PATH, searched, candidates)  # durable each step
             tag = "*" if it.normalized_name in result.targets else " "
             print(f"[{i:>3}/{n}] {tag} {it.display_name:<28} raw {len(postings):>2} | "
                   f"at-co {len(atco):>2} | new {len(fresh):>2}", flush=True)
     except jobs.SerpApiError as e:
         print(f"\nSerpApi error after {searches} searches: {e}", file=sys.stderr)
-        print("Saving what was collected so far.", file=sys.stderr)
+        print("Progress saved; re-run to resume.", file=sys.stderr)
 
-    config.SERPAPI_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    config.SERPAPI_CACHE_PATH.write_text(json.dumps(candidates, indent=2, ensure_ascii=False))
+    _save_cache(config.SERPAPI_CACHE_PATH, searched, candidates)
 
     print("-" * 78)
-    print(f"Searches spent : {searches}")
-    print(f"Raw postings   : {raw_total}")
-    print(f"At this company: {atco_total}  (dropped {raw_total - atco_total} cross-company)")
-    print(f"Net-new cached : {new_total}  -> {config.SERPAPI_CACHE_PATH}")
-    print("Next (step 5): the scorer reads this cache, rates each with Gemini,")
-    print("and stores results — no SerpApi searches are re-spent.")
+    print(f"Searches spent this run   : {searches}")
+    print(f"Raw postings              : {raw_total}")
+    print(f"At this company           : {atco_total}  (dropped {raw_total - atco_total} cross-company)")
+    print(f"Candidates cached (total) : {len(candidates)}  -> {config.SERPAPI_CACHE_PATH}")
+    print(f"Companies searched (total): {len(searched)}")
+    print("Next: --score reads this cache, rates each with Gemini, stores results.")
     return 0
 
 
@@ -369,7 +403,7 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
               "Run --find-jobs first.", file=sys.stderr)
         return 2
 
-    candidates = json.loads(config.SERPAPI_CACHE_PATH.read_text())
+    _, candidates = _load_cache(config.SERPAPI_CACHE_PATH)
     conn = db.connect(args.db)
     db.sync_companies_and_connections(conn, result, aliases)   # ensure company rows
     existing = db.get_existing_job_urls(conn)
