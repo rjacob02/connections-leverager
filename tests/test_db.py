@@ -58,6 +58,33 @@ def test_job_insert_is_idempotent_on_url(tmp_path):
         conn.close()
 
 
+def test_ensure_company_creates_then_returns_existing(tmp_path):
+    """ensure_company makes a bare row for a connection-less employer, and that
+    row survives a later sync because it has a job (pruning never drops it)."""
+    result = ingest.ingest_folder(FIXTURES)
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        db.sync_companies_and_connections(conn, result)
+        before = db.count_rows(conn, "companies")
+
+        norm = normalize_company("Stripe")        # nobody connects here
+        assert db.get_company_id(conn, norm) is None
+        cid = db.ensure_company(conn, norm, "Stripe")
+        assert cid is not None
+        assert db.count_rows(conn, "companies") == before + 1
+        # Idempotent: a second call returns the same id, no new row.
+        assert db.ensure_company(conn, norm, "Stripe") == cid
+        assert db.count_rows(conn, "companies") == before + 1
+
+        # Attach a job, then re-sync: the connection-less company is preserved.
+        db.insert_job(conn, cid, job_title="New Grad SWE",
+                      job_url="https://stripe.com/jobs/1", source="newgrad", match_rating=8)
+        db.sync_companies_and_connections(conn, result)
+        assert db.get_company_id(conn, norm) == cid
+    finally:
+        conn.close()
+
+
 def test_renormalization_merges_companies_but_preserves_job_scores(tmp_path):
     """The core guarantee: adding an alias and re-running merges company rows
     WITHOUT re-scoring or losing the paid-for job score."""

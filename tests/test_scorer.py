@@ -51,3 +51,12 @@ def test_build_user_prompt_truncates_description():
     # Description truncated to 6000 chars: a 6000-run is present, 6001 is not.
     assert ("a" * 6000) in prompt
     assert ("a" * 6001) not in prompt
+
+
+def test_build_user_prompt_handles_missing_description():
+    # New-grad-feed postings have no description; the prompt must say so and tell
+    # the model not to penalize it (rather than sending a bare empty section).
+    for empty in ("", "   ", None):
+        prompt = scorer.build_user_prompt("Co", "Title", empty, "US")
+        assert "Co" in prompt and "Title" in prompt
+        assert "not provided" in prompt and "do NOT penalize" in prompt

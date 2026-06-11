@@ -33,10 +33,12 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | Store companies/connections (SQLite, idempotent) | `db.py` | (default run) |
 | Prioritize by contacts + niche fit | `prioritize.py` | `--shortlist` |
 | Find open jobs (SerpApi Google Jobs, resumable) | `jobs.py` | `--find-jobs` |
+| Find new-grad roles (free GitHub feed) | `newgrad.py` | `--find-newgrad` |
 | LLM fit-scoring (Gemini 2.5 Flash / Vertex AI) | `scorer.py` | `--score` |
 | Report of matches + intro paths | `report.py` | `--report` |
 
-`--dry-run` and `--shortlist` make **no external calls and spend no money**;
+`--dry-run`, `--shortlist`, and `--find-newgrad` make **no paid external calls
+and spend no money** (`--find-newgrad` only downloads a public file);
 `--find-jobs` spends SerpApi searches; `--score` spends Gemini (Vertex) tokens.
 
 ## Setup
@@ -147,6 +149,12 @@ venv/bin/python main.py --shortlist --limit 0   # all of them
 venv/bin/python main.py --find-jobs --tier --limit 3    # quick smoke test (~9 searches)
 venv/bin/python main.py --find-jobs --tier              # full niche run (~384 searches)
 
+# Find new-grad roles from the free SimplifyJobs/New-Grad-Positions GitHub feed.
+# No API key, no SerpApi spend — just downloads a public file and caches active
+# US roles (companies you connect to are ordered first, so --limit keeps those):
+venv/bin/python main.py --find-newgrad --limit 50       # top 50 (network roles first)
+venv/bin/python main.py --find-newgrad                  # all active US roles (~1,800)
+
 # Score cached candidates with Gemini (Vertex AI; needs gcloud ADC + GCP_PROJECT).
 # Idempotent: only net-new job URLs are scored, so re-runs are cheap.
 venv/bin/python main.py --score
@@ -169,6 +177,7 @@ Full CLI:
 --dry-run         ingest + print company→contacts map (no DB write, no cost)
 --shortlist       rank companies by contacts + niche fit
 --find-jobs       search SerpApi, cache candidates (spends searches; resumable)
+--find-newgrad    pull active US new-grad roles from the free GitHub feed (no cost)
 --score           score cached candidates with Gemini (needs gcloud/GCP_PROJECT)
 --report          write report.md of qualifying matches (DB only, no cost)
 --tier            restrict to niche-matching companies (+ target companies)
@@ -195,6 +204,7 @@ config.py                  paths, rate limits, model IDs, candidate profile
 ingest.py                  CSV parsing, company normalization, grouping
 prioritize.py              rank companies by contacts + niche fit
 jobs.py                    SerpApi Google Jobs source
+newgrad.py                 SimplifyJobs/New-Grad-Positions feed (free source)
 scorer.py                  Gemini (Vertex AI) fit-scoring
 report.py                  report.md of qualifying matches
 main.py                    CLI orchestrator

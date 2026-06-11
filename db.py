@@ -174,6 +174,27 @@ def get_company_id(conn: sqlite3.Connection, normalized_name: str) -> int | None
     return row["company_id"] if row else None
 
 
+def ensure_company(conn: sqlite3.Connection, normalized_name: str, display_name: str) -> int:
+    """Return a company_id, creating the row if absent.
+
+    Job sources may surface employers nobody in your network connects you to
+    (e.g. open new-grad roles from `newgrad.py`). Such companies don't come from
+    the CSVs, so `sync_companies_and_connections` won't create them — but a job
+    must reference a company. We create a bare row here; because it then has a
+    job, future syncs won't prune it (pruning never drops a company with jobs).
+    The report shows it with no contacts ("no connection yet").
+    """
+    cid = get_company_id(conn, normalized_name)
+    if cid is not None:
+        return cid
+    cur = conn.execute(
+        "INSERT INTO companies (normalized_name, display_name) VALUES (?, ?)",
+        (normalized_name, display_name),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
 def set_last_checked(conn: sqlite3.Connection, company_id: int, when: str | None = None) -> None:
     conn.execute(
         "UPDATE companies SET last_checked = ? WHERE company_id = ?",

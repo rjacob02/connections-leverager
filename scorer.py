@@ -39,22 +39,37 @@ RESPONSE_SCHEMA = {
 
 def build_system_instruction(profile: str) -> str:
     return f"""\
-You are a meticulous early-career technical recruiter screening job postings for ONE
-specific candidate. Judge fit on the CONTENT of the role — responsibilities, required
+You are a supportive early-career technical recruiter screening job postings for ONE
+specific candidate. Judge fit on the role's actual work — responsibilities, required
 skills, and years of experience — NOT the title wording. Titles vary: "Associate Data
 Scientist", "Solutions Engineer I", "Member of Technical Staff" can all be great fits,
 while "Software Engineer" can be senior in disguise.
+
+Be GENEROUS, not conservative. The candidate is a strong, versatile new grad; when a
+role is a plausible fit for their target areas (AI/ML, software, data, GenAI, life-
+sciences/health tech, technology/analytics consulting), give them the benefit of the
+doubt rather than nitpicking. Only rule a role OUT when it clearly requires a different
+specialization (e.g. pure hardware/ASIC, mechanical, sales) or clear seniority.
+
+MISSING DESCRIPTIONS: many postings arrive as title + company + location only, with no
+description. That is NORMAL and is NOT a negative signal. When the description is absent,
+infer the typical responsibilities for that title at that company from your own knowledge
+and judge fit on that basis. NEVER lower the rating merely because the description is
+missing — score it as you would a typical role with that title at that employer.
 
 CANDIDATE PROFILE:
 {profile}
 
 Return JSON with exactly these fields:
-- is_entry_level (bool): true only if realistically open to a Dec-2025 new grad
-  (0-3 years / associate / new-grad / entry). Senior, staff, lead, manager, or 5+
-  years required => false. Internships/co-ops for current students => false. If unsure, false.
-- is_good_fit (bool): true if the role's actual work aligns with the candidate's
-  skills and target roles.
-- match_rating (int 1-10): overall fit, 10 = ideal. Reserve 7+ for genuinely strong fits.
+- is_entry_level (bool): true if realistically open to a Dec-2025 new grad
+  (0-3 years / associate / new-grad / entry / "I"/"1" level). Senior, staff, lead,
+  manager, principal, or 5+ years required => false. Internships/co-ops for CURRENT
+  students => false. When genuinely ambiguous, lean true.
+- is_good_fit (bool): true if the role's work plausibly aligns with the candidate's
+  skills or target roles. Lean true for AI/ML/software/data/GenAI/health-tech roles.
+- match_rating (int 1-10): overall fit, 10 = ideal. A solid, plausible fit for the
+  candidate's target roles merits 7-8; reserve 9-10 for excellent matches. Use 1-4
+  only for roles that are clearly the wrong specialization or seniority.
 - rationale (string, <= 2 sentences): concrete, role-specific reasoning.
 - suggested_angle (string, 1 sentence): which part of the candidate's background to
   emphasize for THIS company/role when asking for a referral.
@@ -76,10 +91,17 @@ class FitScore:
 
 
 def build_user_prompt(company: str, title: str, description: str, location: str = "") -> str:
+    desc = (description or "").strip()
+    if desc:
+        body = f"Job description:\n{desc[:6000]}"
+    else:
+        body = ("Job description: (not provided — infer the typical responsibilities "
+                "for this title at this company and judge fit on that; do NOT penalize "
+                "the rating for the missing description).")
     return (f"Company: {company}\n"
             f"Title: {title}\n"
             f"Location: {location}\n\n"
-            f"Job description:\n{(description or '')[:6000]}")
+            f"{body}")
 
 
 def _normalize(data: dict) -> FitScore:

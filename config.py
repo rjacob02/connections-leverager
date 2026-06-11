@@ -68,6 +68,13 @@ JOB_LOCATION = "United States"
 SERPAPI_HL = "en"   # interface language
 SERPAPI_GL = "us"   # country
 
+# Free job source: SimplifyJobs/New-Grad-Positions machine-readable feed
+# (the README table is generated from this file). Public; no key, no spend.
+NEWGRAD_LISTINGS_URL = (
+    "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/"
+    "dev/.github/scripts/listings.json"
+)
+
 # HTTP retry / backoff (for HTTP 429 and transient errors).
 HTTP_MAX_RETRIES = 5
 HTTP_BACKOFF_BASE_S = 2.0        # delay = HTTP_BACKOFF_BASE_S ** attempt

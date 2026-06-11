@@ -2,11 +2,8 @@
 
 Pipeline (all stages complete, SQLite-backed and idempotent):
   ingest CSVs (--dry-run) -> prioritize (--shortlist) -> find jobs via SerpApi
-  (--find-jobs, resumable) -> score with Gemini (--score) -> report (--report).
-
-Until the later steps land, only `--dry-run` does real work (local, no
-external calls, no cost). Running without `--dry-run` prints what's not wired
-up yet rather than pretending to do it.
+  (--find-jobs, resumable) or the free new-grad feed (--find-newgrad) -> score
+  with Gemini (--score) -> report (--report).
 """
 from __future__ import annotations
 
@@ -27,7 +24,8 @@ import jobs
 import report as report_mod
 import scorer
 from ingest import (IngestResult, add_target_companies, find_possible_duplicates,
-                    ingest_folder, load_aliases, load_target_companies)
+                    ingest_folder, load_aliases, load_target_companies,
+                    resolve_company)
 from prioritize import prioritize
 
 
@@ -52,6 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Search SerpApi Google Jobs for the prioritized companies, "
                         "entry-level pre-filter, and cache candidates for scoring. "
                         "SPENDS SerpApi SEARCHES (needs SERPAPI_KEY in .env). No LLM.")
+    p.add_argument("--find-newgrad", action="store_true",
+                   help="Pull active US new-grad roles from the (free) "
+                        "SimplifyJobs/New-Grad-Positions GitHub feed and cache them "
+                        "for scoring. No API key, no SerpApi spend. No LLM.")
+    p.add_argument("--newgrad-days", type=int, default=60,
+                   help="For --find-newgrad: keep only roles posted within the last "
+                        "N days (the feed is a ~12-month archive). 0 = no cutoff. "
+                        "Default: 60.")
     p.add_argument("--companies", default=None,
                    help="Comma-separated extra companies to target even without a "
                         "connection (merged with config/target_companies.json).")
@@ -315,6 +321,79 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     return 0
 
 
+def run_find_newgrad(result: IngestResult, aliases: dict, args) -> int:
+    """Pull active US new-grad roles from the free GitHub feed; cache for scoring.
+
+    No API key and no SerpApi spend — just a download of a public file. Appends
+    net-new postings (deduped by URL against the DB and the existing cache) to
+    the same candidate cache `--score` reads. Re-running is safe and idempotent.
+    Postings at companies in your network are ordered first, so `--limit` keeps
+    the highest-value ones.
+    """
+    import newgrad
+
+    print("=" * 78)
+    print(f"FIND NEW-GRAD JOBS — downloading {newgrad.LISTINGS_URL}")
+    print("Free source: only a public file is downloaded; no connection data leaves the machine.")
+    print("=" * 78)
+    try:
+        listings = newgrad.fetch_listings()
+    except Exception as e:   # noqa: BLE001 — network/parse errors all abort the same way
+        print(f"error: could not fetch listings: {e}", file=sys.stderr)
+        return 2
+
+    max_age = args.newgrad_days if args.newgrad_days and args.newgrad_days > 0 else None
+    postings = newgrad.active_us_postings(listings, max_age_days=max_age)
+    window = f"posted within last {max_age} days" if max_age else "no age cutoff (full archive)"
+    print(f"Recency: {window}.  (Tune with --newgrad-days N; 0 = no cutoff.)")
+
+    # Resolve each posting's employer to a normalized key, and note whether it's
+    # in your network (so network roles sort first and we can report the overlap).
+    in_network = {g.normalized_name for g in result.companies.values()}
+    enriched = []
+    for p in postings:
+        resolved = resolve_company(p.employer, aliases)
+        if resolved is None:
+            continue
+        norm, display, _ = resolved
+        enriched.append((p, norm, display, norm in in_network))
+    enriched.sort(key=lambda t: (not t[3], t[0].title.lower()))   # network companies first
+
+    conn = db.connect(args.db)
+    existing = db.get_existing_job_urls(conn)
+    conn.close()
+    searched, candidates = _load_cache(config.SERPAPI_CACHE_PATH)
+    cached_urls = {c.get("url") for c in candidates}
+
+    network_hits = sum(1 for _, _, _, isnet in enriched if isnet)
+    limit = args.limit if (args.limit and args.limit > 0) else None
+    considered = new_cached = new_network = 0
+    for p, norm, display, isnet in enriched:
+        if limit is not None and considered >= limit:
+            break
+        considered += 1   # counts toward the cap whether new or already-known
+        if p.url in existing or p.url in cached_urls:
+            continue
+        d = p.to_dict()
+        d["company"] = display          # canonical display for the report
+        d["company_normalized"] = norm
+        candidates.append(d)
+        cached_urls.add(p.url)
+        new_cached += 1
+        new_network += 1 if isnet else 0
+
+    _save_cache(config.SERPAPI_CACHE_PATH, searched, candidates)
+
+    print(f"Active US new-grad roles in feed : {len(postings)}")
+    print(f"  ...at companies in your network : {network_hits}")
+    if limit is not None:
+        print(f"Capped to top {limit} (network roles first) by --limit.")
+    print(f"New candidates cached this run   : {new_cached}  ({new_network} at network companies)")
+    print(f"Total candidates in cache        : {len(candidates)}  -> {config.SERPAPI_CACHE_PATH}")
+    print("Next: --score reads this cache, rates each with Gemini, stores results.")
+    return 0
+
+
 def run_score(result: IngestResult, aliases: dict, args) -> int:
     """Score cached SerpApi candidates with Gemini and store them.
 
@@ -351,9 +430,12 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
 
     scored = good = errors = 0
     for i, c in enumerate(todo, 1):
-        cid = db.get_company_id(conn, c.get("company_normalized", ""))
-        if cid is None:
+        norm = c.get("company_normalized", "")
+        if not norm:
             continue
+        # Create a bare company row if this employer isn't in your network (e.g.
+        # an open new-grad role). It'll show in the report as "no connection yet".
+        cid = db.ensure_company(conn, norm, c.get("company", norm))
         try:
             fs = scorer.score_job(c["company"], c["title"], c.get("description", ""),
                                   c.get("location", ""), generate)
@@ -428,6 +510,9 @@ def main(argv=None) -> int:
 
     if args.find_jobs:
         return run_find_jobs(result, aliases, args)
+
+    if args.find_newgrad:
+        return run_find_newgrad(result, aliases, args)
 
     if args.score:
         return run_score(result, aliases, args)
