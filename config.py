@@ -20,8 +20,10 @@ DB_PATH = DATA_DIR / "job_search.db"
 SERPAPI_CACHE_PATH = DATA_DIR / "serpapi_cache.json"   # discovered postings, pre-scoring
 CONFIG_DIR = PROJECT_ROOT / "config"
 ATS_MAP_PATH = CONFIG_DIR / "company_ats_map.json"
-ALIASES_PATH = CONFIG_DIR / "company_aliases.json"   # variant name -> canonical name
+ALIASES_PATH = CONFIG_DIR / "company_aliases.json"        # variant name -> canonical name
+TARGET_COMPANIES_PATH = CONFIG_DIR / "target_companies.json"  # extra companies to search
 REPORT_PATH = PROJECT_ROOT / "report.md"
+PROFILE_PATH = PROJECT_ROOT / "profile.md"   # full résumé (gitignored); overrides CANDIDATE_PROFILE
 
 # ---------------------------------------------------------------------------
 # LLM — Google Gemini via Vertex AI, authenticated with ADC (not an API key).
@@ -136,11 +138,14 @@ SENIOR_YEARS_MIN = 5
 # family multiplies the per-run search spend.
 ROLE_FAMILIES = [
     {"key": "eng",
-     "terms": "machine learning engineer OR AI engineer OR software engineer"},
-    {"key": "data",
-     "terms": "data scientist OR data analyst OR analytics engineer"},
-    {"key": "consulting",
-     "terms": "life sciences consultant OR technology consultant OR solutions engineer"},
+     "terms": ("software engineer OR machine learning engineer OR AI engineer OR "
+               "MLOps engineer OR backend engineer OR full stack developer")},
+    {"key": "data_research",
+     "terms": ("data scientist OR data analyst OR data engineer OR applied scientist "
+               "OR research engineer OR bioinformatics")},
+    {"key": "genai_consulting",
+     "terms": ("generative AI OR LLM engineer OR AI product OR solutions engineer OR "
+               "life sciences consultant OR technology consultant OR analytics consultant")},
 ]
 
 # ---------------------------------------------------------------------------
@@ -158,3 +163,20 @@ CANDIDATE_PROFILE = """\
 - Target roles: Machine Learning / AI Engineer (esp. HealthTech), Software Engineer,
   GenAI product roles, Life Sciences technology / analytics consultant — entry level.
 """
+
+
+def load_candidate_profile() -> str:
+    """Return the full résumé from profile.md if present, else CANDIDATE_PROFILE.
+
+    profile.md is gitignored (it carries PII), so your résumé stays local while
+    still driving the LLM's fit judgments. Read at scoring time, so edits to the
+    file take effect without code changes.
+    """
+    try:
+        if PROFILE_PATH.exists():
+            text = PROFILE_PATH.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    except OSError:
+        pass
+    return CANDIDATE_PROFILE

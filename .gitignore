@@ -25,6 +25,9 @@ data/serpapi_cache.json
 # --- Generated report (may contain personal data) ---
 report.md
 
+# --- Your résumé (PII) drives LLM scoring but stays local ---
+profile.md
+
 # --- Optional: uncomment to keep your company maps private ---
 # config/company_ats_map.json
 # config/company_aliases.json

@@ -37,7 +37,8 @@ RESPONSE_SCHEMA = {
                  "rationale", "suggested_angle"],
 }
 
-SYSTEM_INSTRUCTION = f"""\
+def build_system_instruction(profile: str) -> str:
+    return f"""\
 You are a meticulous early-career technical recruiter screening job postings for ONE
 specific candidate. Judge fit on the CONTENT of the role — responsibilities, required
 skills, and years of experience — NOT the title wording. Titles vary: "Associate Data
@@ -45,7 +46,7 @@ Scientist", "Solutions Engineer I", "Member of Technical Staff" can all be great
 while "Software Engineer" can be senior in disguise.
 
 CANDIDATE PROFILE:
-{config.CANDIDATE_PROFILE}
+{profile}
 
 Return JSON with exactly these fields:
 - is_entry_level (bool): true only if realistically open to a Dec-2025 new grad
@@ -138,7 +139,7 @@ def build_generate(project: Optional[str] = None, location: Optional[str] = None
     model = model or config.GEMINI_MODEL
     fallback = fallback or config.GEMINI_MODEL_FALLBACK
     cfg = types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
+        system_instruction=build_system_instruction(config.load_candidate_profile()),
         response_mime_type="application/json",
         response_schema=RESPONSE_SCHEMA,
         temperature=0.1,

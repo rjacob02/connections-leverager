@@ -131,6 +131,20 @@ three layers, cheapest first:
 > your approval, sending only the bare list of company names) arrives with the
 > Vertex/Gemini step. It will never auto-merge either.
 
+### Personalize: profile & target companies
+
+- **`profile.md`** (gitignored) — your full résumé, fed verbatim into the LLM's
+  scoring prompt. Richer detail → better fit ratings. Falls back to
+  `config.CANDIDATE_PROFILE` if the file is empty/missing.
+- **`config/target_companies.json`** — a JSON list of companies to search even
+  if no friend connects you there, e.g. `["Anthropic", "Hugging Face"]`. They're
+  scored like the rest and appear in the report flagged "no connection yet". You
+  can also pass `--companies "Anthropic, OpenAI"` ad hoc.
+- **Role-family queries** live in `config.ROLE_FAMILIES` (each = one SerpApi
+  search per company). Broaden/narrow the terms to taste.
+- By default the LLM judges entry-level fit on every at-company posting; pass
+  `--prefilter` to also drop obviously-senior titles before the LLM.
+
 ## Usage
 
 ```bash

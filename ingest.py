@@ -83,6 +83,7 @@ class IngestResult:
     files_skipped: list[tuple[str, str]]    # (filename, reason)
     rows_read: int
     rows_dropped_no_company: int
+    targets: set = field(default_factory=set)   # normalized keys of user target companies
 
     @property
     def total_contacts(self) -> int:
@@ -180,6 +181,42 @@ def load_aliases(path: Path) -> dict[str, str]:
         if ckey:
             lookup[ckey] = canonical      # canonical spelling resolves to itself
     return lookup
+
+
+def load_target_companies(path: Path) -> list[str]:
+    """Load `target_companies.json` — a JSON list of company names to also search
+    (places you want to target regardless of whether a friend connects you)."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "[]")
+    except (json.JSONDecodeError, OSError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(x).strip() for x in data if str(x).strip()]
+
+
+def add_target_companies(result: "IngestResult", names, aliases: dict | None = None) -> "IngestResult":
+    """Inject user target companies into an ingest result.
+
+    Each becomes a CompanyGroup (empty if no friend is there) and its key is
+    recorded in result.targets so discovery always includes it, even under the
+    niche tier. Targets that already appear via a friend keep their contacts.
+    """
+    for name in names or []:
+        if not str(name).strip():
+            continue
+        resolved = resolve_company(str(name), aliases)
+        if resolved is None:
+            continue
+        key, display, from_alias = resolved
+        result.targets.add(key)
+        if key not in result.companies:
+            result.companies[key] = CompanyGroup(
+                normalized_name=key, display_name=display, display_locked=bool(from_alias))
+    return result
 
 
 def resolve_company(raw: str, aliases: dict[str, str] | None = None):

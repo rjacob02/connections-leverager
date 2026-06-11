@@ -35,7 +35,8 @@ import discover
 import jobs
 import report as report_mod
 import scorer
-from ingest import IngestResult, find_possible_duplicates, ingest_folder, load_aliases
+from ingest import (IngestResult, add_target_companies, find_possible_duplicates,
+                    ingest_folder, load_aliases, load_target_companies)
 from prioritize import CompanyPriority, prioritize
 
 
@@ -64,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Search SerpApi Google Jobs for the prioritized companies, "
                         "entry-level pre-filter, and cache candidates for scoring. "
                         "SPENDS SerpApi SEARCHES (needs SERPAPI_KEY in .env). No LLM.")
+    p.add_argument("--companies", default=None,
+                   help="Comma-separated extra companies to target even without a "
+                        "connection (merged with config/target_companies.json).")
+    p.add_argument("--prefilter", action="store_true",
+                   help="Apply the cheap senior-title pre-filter before caching. "
+                        "Default off: send all at-company postings to the LLM to judge.")
     p.add_argument("--score", action="store_true",
                    help="Score cached candidates with Gemini (Vertex AI) and store "
                         "results. COSTS LLM CALLS (needs gcloud ADC + GCP_PROJECT). "
@@ -268,8 +275,15 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
 
     families = config.ROLE_FAMILIES
     per_company = max(1, len(families))
-    ranked = [it for it in prioritize(result, tier=args.tier)
+    ranked = [it for it in prioritize(result, tier=False)
               if it.normalized_name not in config.NON_EMPLOYERS]
+    if args.tier:   # niche only, but never drop user target companies
+        ranked = [it for it in ranked
+                  if it.is_niche or it.normalized_name in result.targets]
+    # Put user target companies first so --limit / the budget cap never cut them.
+    tgt = [it for it in ranked if it.normalized_name in result.targets]
+    rest = [it for it in ranked if it.normalized_name not in result.targets]
+    ranked = tgt + rest
 
     if args.limit is None or args.limit <= 0:
         n = len(ranked)
@@ -278,17 +292,21 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     budget_companies = config.SERPAPI_MAX_PER_RUN // per_company
     capped = n > budget_companies
     n = min(n, budget_companies)
-    targets = ranked[:n]
+    to_process = ranked[:n]
 
     planned = n * per_company
     eta_min = round(planned * config.SERPAPI_MIN_INTERVAL_S / 60)
     print("=" * 78)
     print(f"FIND JOBS via SerpApi — {n} companies"
-          + (" (niche only)" if args.tier else "") + f" x {per_company} role families "
+          + (" (niche + targets)" if args.tier else "") + f" x {per_company} role families "
           f"= {planned} searches (~{eta_min} min, ~18s each).")
+    if tgt:
+        print(f"Including {len(tgt)} target company(ies) regardless of connections.")
     if capped:
         print(f"NOTE: capped at {budget_companies} companies by SERPAPI_MAX_PER_RUN"
               f"={config.SERPAPI_MAX_PER_RUN}.")
+    print("Pre-filter: " + ("light senior-title filter ON" if args.prefilter
+                            else "OFF — the LLM judges entry-level"))
     print("Only company name + role keywords + location are sent to SerpApi.")
     print("=" * 78)
 
@@ -297,28 +315,27 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     conn.close()
 
     candidates: list[dict] = []
-    raw_total = atco_total = el_total = new_total = searches = 0
+    raw_total = atco_total = new_total = searches = 0
     try:
-        for i, it in enumerate(targets, 1):
+        for i, it in enumerate(to_process, 1):
             postings = jobs.search_company(it.display_name, api_key)
             searches += per_company
             # Keep only postings actually AT this company (drop cross-company noise).
             atco = [p for p in postings
                     if jobs.same_employer(it.normalized_name, p.employer, aliases)]
-            entry = [p for p in atco
-                     if jobs.is_plausibly_entry_level(p.title, p.description)]
-            fresh = [p for p in entry if p.url not in existing]
+            kept = ([p for p in atco if jobs.is_plausibly_entry_level(p.title, p.description)]
+                    if args.prefilter else atco)
+            fresh = [p for p in kept if p.url not in existing]
             raw_total += len(postings)
             atco_total += len(atco)
-            el_total += len(entry)
             new_total += len(fresh)
             for p in fresh:
                 d = p.to_dict()
                 d["company_normalized"] = it.normalized_name
                 candidates.append(d)
-            print(f"[{i:>3}/{n}] {it.display_name:<28} raw {len(postings):>2} | "
-                  f"at-co {len(atco):>2} | entry {len(entry):>2} | new {len(fresh):>2}",
-                  flush=True)
+            tag = "*" if it.normalized_name in result.targets else " "
+            print(f"[{i:>3}/{n}] {tag} {it.display_name:<28} raw {len(postings):>2} | "
+                  f"at-co {len(atco):>2} | new {len(fresh):>2}", flush=True)
     except jobs.SerpApiError as e:
         print(f"\nSerpApi error after {searches} searches: {e}", file=sys.stderr)
         print("Saving what was collected so far.", file=sys.stderr)
@@ -330,7 +347,6 @@ def run_find_jobs(result: IngestResult, aliases: dict, args) -> int:
     print(f"Searches spent : {searches}")
     print(f"Raw postings   : {raw_total}")
     print(f"At this company: {atco_total}  (dropped {raw_total - atco_total} cross-company)")
-    print(f"Entry-level    : {el_total}")
     print(f"Net-new cached : {new_total}  -> {config.SERPAPI_CACHE_PATH}")
     print("Next (step 5): the scorer reads this cache, rates each with Gemini,")
     print("and stores results — no SerpApi searches are re-spent.")
@@ -437,6 +453,12 @@ def main(argv=None) -> int:
         print("Drop one LinkedIn Connections.csv export per friend there "
               "(named like Alice.csv), then re-run.", file=sys.stderr)
         return 1
+
+    # Inject user target companies (file + --companies) so every path includes them.
+    target_names = load_target_companies(config.TARGET_COMPANIES_PATH)
+    if args.companies:
+        target_names += [s.strip() for s in args.companies.split(",") if s.strip()]
+    add_target_companies(result, target_names, aliases)
 
     if args.shortlist:
         print_shortlist(result, tier=args.tier, limit=args.limit)

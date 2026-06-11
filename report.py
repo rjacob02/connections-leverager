@@ -65,6 +65,8 @@ def build_report(conn: sqlite3.Connection) -> tuple[str, int]:
         blocks.append(f"Why it fits: {m['rationale']}")
         blocks.append(f"Angle to use: {m['suggested_angle']}")
         blocks.append(f"Who can intro you ({len(contacts)}):")
+        if not contacts:
+            blocks.append("  - (no connection yet — target company; cold apply or find a warm intro)")
         for c in contacts:
             pos = f" — {' / '.join(c['positions'])}" if c["positions"] else ""
             blocks.append(f"  - {c['name'] or '(no name)'}{pos}  (via {_via(c['friends'])})")
