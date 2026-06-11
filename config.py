@@ -15,11 +15,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"
 CSV_DIR = DATA_DIR / "csvs"            # drop one Connections.csv per friend here
-UPLOADS_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "job_search.db"
 SERPAPI_CACHE_PATH = DATA_DIR / "serpapi_cache.json"   # discovered postings, pre-scoring
 CONFIG_DIR = PROJECT_ROOT / "config"
-ATS_MAP_PATH = CONFIG_DIR / "company_ats_map.json"
 ALIASES_PATH = CONFIG_DIR / "company_aliases.json"        # variant name -> canonical name
 TARGET_COMPANIES_PATH = CONFIG_DIR / "target_companies.json"  # extra companies to search
 REPORT_PATH = PROJECT_ROOT / "report.md"
@@ -70,10 +68,8 @@ JOB_LOCATION = "United States"
 SERPAPI_HL = "en"   # interface language
 SERPAPI_GL = "us"   # country
 
-# Public ATS APIs are unauthenticated & quota-free, but be polite.
-ATS_MIN_INTERVAL_S = 1.0
-# Slug auto-discovery probes many candidate slugs, so use a gentler interval
-# (these are CDN-backed public endpoints). ~3 requests/sec.
+# Public ATS APIs are unauthenticated & quota-free, but be polite. Slug
+# auto-discovery probes many candidate slugs (CDN-backed endpoints), ~3 req/sec.
 ATS_PROBE_INTERVAL_S = 0.34
 # Fuzzy name-match thresholds (0-1) for trusting a Greenhouse board is the
 # right company. MIN applies when the slug came from the FULL company name;

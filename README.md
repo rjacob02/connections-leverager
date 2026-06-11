@@ -187,14 +187,22 @@ Re-running after editing `company_aliases.json` is safe and idempotent: companie
 and connections are rebuilt, and any future job scores (keyed by URL) are
 preserved — merged companies have their jobs re-pointed, never re-scored.
 
-Full CLI (later flags are placeholders until their step lands):
+Full CLI:
 
 ```
+--dry-run         ingest + print company→contacts map (no DB write, no cost)
+--shortlist       rank companies by contacts + niche fit
+--discover-ats    probe free ATS APIs for slugs (network, no key)
+--find-jobs       search SerpApi, cache candidates (spends searches; resumable)
+--score           score cached candidates with Gemini (needs gcloud/GCP_PROJECT)
+--report          write report.md of qualifying matches (DB only, no cost)
+--tier            restrict to niche-matching companies (+ target companies)
+--limit N         top-N companies (0 = all)
+--companies "A,B" extra target companies to search regardless of connections
+--prefilter       drop obvious senior titles before the LLM (default: LLM judges)
+--fresh           restart --find-jobs, ignoring the resumable cache
 --csv-dir DIR     folder of friends' CSVs (default: data/csvs)
---limit N         process/show only the top-N companies
---tier            (step 6) niche-keyword tiering
---source LIST     (steps 4/6) e.g. greenhouse,lever,ashby,serpapi
---dry-run         ingest + print company→contacts map only
+--db PATH         SQLite database file (default: data/job_search.db)
 ```
 
 ## Tests

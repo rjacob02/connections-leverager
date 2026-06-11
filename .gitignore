@@ -14,8 +14,6 @@ __pycache__/
 # tracked (via .gitkeep) but ignore their contents.
 data/csvs/*
 !data/csvs/.gitkeep
-data/uploads/*
-!data/uploads/.gitkeep
 data/*.db
 data/*.db-journal
 data/*.db-wal

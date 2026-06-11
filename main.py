@@ -37,7 +37,7 @@ import report as report_mod
 import scorer
 from ingest import (IngestResult, add_target_companies, find_possible_duplicates,
                     ingest_folder, load_aliases, load_target_companies)
-from prioritize import CompanyPriority, prioritize
+from prioritize import prioritize
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,8 +81,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report", action="store_true",
                    help="Write report.md of qualifying matches from the DB. "
                         "Local only, no cost.")
-    p.add_argument("--source", default="greenhouse,lever,ashby",
-                   help="(steps 4/6) Comma-separated job sources to query. Not yet wired up.")
     p.add_argument("--db", default=str(config.DB_PATH),
                    help=f"SQLite database file. Default: {config.DB_PATH}")
     p.add_argument("--dry-run", action="store_true",
