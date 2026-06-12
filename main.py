@@ -71,6 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Score cached candidates with Gemini (Vertex AI) and store "
                         "results. COSTS LLM CALLS (needs gcloud ADC + GCP_PROJECT). "
                         "Idempotent: only net-new job URLs are scored.")
+    p.add_argument("--network-only", action="store_true",
+                   help="With --score: only score candidates at companies where you "
+                        "have a connection (skip connection-less employers for now). "
+                        "Lets you get referral matches before scoring the long tail.")
+    p.add_argument("--ground", action="store_true",
+                   help="With --score: attach the Vertex URL Context tool so Gemini "
+                        "READS each real posting URL before judging (fixes title-only "
+                        "feeds). Slower + more GCP tokens, but far more accurate.")
     p.add_argument("--report", action="store_true",
                    help="Write report.md of qualifying matches from the DB. "
                         "Local only, no cost.")
@@ -416,16 +424,26 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
     existing = db.get_existing_job_urls(conn)
 
     try:
-        generate = scorer.build_generate()
+        generate = scorer.build_generate(grounded=args.ground)
     except scorer.ScorerError as e:
         print(f"error: could not init Vertex client: {e}", file=sys.stderr)
         conn.close()
         return 2
 
     todo = [c for c in candidates if c["url"] not in existing]
+    if args.network_only:
+        # Companies with a real connection (target companies added without any
+        # contact are excluded — "network" means someone can actually intro you).
+        in_network = {g.normalized_name for g in result.companies.values() if g.contacts}
+        before = len(todo)
+        todo = [c for c in todo if c.get("company_normalized") in in_network]
+        print(f"--network-only: scoring {len(todo)} of {before} net-new candidates "
+              f"(at companies where you have a connection).")
     print("=" * 78)
     print(f"SCORING {len(todo)} new candidates with {config.GEMINI_MODEL} "
-          f"({len(candidates) - len(todo)} already scored, skipped).")
+          f"({len(candidates) - len(todo)} cached candidate(s) skipped).")
+    if args.ground:
+        print("GROUNDED: reading each posting URL via the Vertex URL Context tool.")
     print("=" * 78)
 
     scored = good = errors = 0
@@ -438,7 +456,8 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
         cid = db.ensure_company(conn, norm, c.get("company", norm))
         try:
             fs = scorer.score_job(c["company"], c["title"], c.get("description", ""),
-                                  c.get("location", ""), generate)
+                                  c.get("location", ""), generate,
+                                  url=c.get("url") if args.ground else None)
         except scorer.ScorerError as e:
             errors += 1
             print(f"[{i:>3}/{len(todo)}] {c['title'][:40]:<40} ERROR: {e}", flush=True)

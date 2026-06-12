@@ -126,6 +126,14 @@ three layers, cheapest first:
   search per company). Broaden/narrow the terms to taste.
 - By default the LLM judges entry-level fit on every at-company posting; pass
   `--prefilter` to also drop obviously-senior titles before the LLM.
+- **`--ground`** (with `--score`) attaches Vertex AI's **URL Context** tool, so
+  Gemini fetches and reads each posting's real page before rating — essential for
+  the new-grad feed, whose entries are title-only. It works on any host (Workday,
+  Greenhouse, company sites) and stays on Vertex + ADC (no API key). Trade-off:
+  Vertex forbids the JSON response-schema alongside a tool, so grounded mode asks
+  for JSON in the prompt and parses it leniently; it's also slower and uses more
+  tokens. Without `--ground`, title-only roles are judged from title + company +
+  the model's own knowledge (faster/cheaper, less accurate).
 
 ## Usage
 
@@ -158,6 +166,8 @@ venv/bin/python main.py --find-newgrad                  # all active US roles (~
 # Score cached candidates with Gemini (Vertex AI; needs gcloud ADC + GCP_PROJECT).
 # Idempotent: only net-new job URLs are scored, so re-runs are cheap.
 venv/bin/python main.py --score
+venv/bin/python main.py --score --network-only   # only companies you connect to
+venv/bin/python main.py --score --ground          # READ each posting URL (see below)
 
 # Write report.md of qualifying matches (local, no cost):
 venv/bin/python main.py --report
@@ -179,6 +189,8 @@ Full CLI:
 --find-jobs       search SerpApi, cache candidates (spends searches; resumable)
 --find-newgrad    pull active US new-grad roles from the free GitHub feed (no cost)
 --score           score cached candidates with Gemini (needs gcloud/GCP_PROJECT)
+--network-only    with --score: only score companies where you have a connection
+--ground          with --score: read each posting URL via Vertex URL Context tool
 --report          write report.md of qualifying matches (DB only, no cost)
 --tier            restrict to niche-matching companies (+ target companies)
 --limit N         top-N companies (0 = all)

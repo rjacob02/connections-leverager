@@ -53,6 +53,35 @@ def test_build_user_prompt_truncates_description():
     assert ("a" * 6001) not in prompt
 
 
+def test_extract_json_tolerates_fences_and_prose():
+    obj = {"is_entry_level": True, "is_good_fit": True, "match_rating": 7,
+           "rationale": "ok", "suggested_angle": "x"}
+    fenced = "```json\n" + json.dumps(obj) + "\n```"
+    assert scorer._extract_json(fenced) == obj
+    prosed = "Here is my assessment:\n" + json.dumps(obj) + "\nHope that helps!"
+    assert scorer._extract_json(prosed) == obj
+    assert scorer._extract_json(json.dumps(obj)) == obj
+
+
+def test_score_job_grounded_parses_fenced_reply():
+    """Grounded mode can't enforce a schema, so replies may be fenced — score_job
+    must still parse them via _extract_json."""
+    reply = "```json\n" + json.dumps({
+        "is_entry_level": True, "is_good_fit": True, "match_rating": 8,
+        "rationale": "Read the posting; entry-level data role.",
+        "suggested_angle": "Lead with Vertex AI work."}) + "\n```"
+    fs = score_job("JCI", "AI Data Analyst", "", "US",
+                   lambda prompt: reply, url="https://example.com/job/1")
+    assert fs.match_rating == 8 and fs.qualifies
+
+
+def test_build_user_prompt_grounded_includes_url_and_json_instruction():
+    prompt = scorer.build_user_prompt("Co", "Title", "", "US",
+                                      url="https://example.com/job/9")
+    assert "https://example.com/job/9" in prompt
+    assert "READ the posting" in prompt and "JSON" in prompt
+
+
 def test_build_user_prompt_handles_missing_description():
     # New-grad-feed postings have no description; the prompt must say so and tell
     # the model not to penalize it (rather than sending a bare empty section).

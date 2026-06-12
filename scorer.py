@@ -1,17 +1,23 @@
 """Step 5: LLM fit-scoring with Gemini 2.5 Flash via Vertex AI.
 
 Uses the google-genai SDK configured for Vertex (vertexai=True, project+location)
-with Application Default Credentials — NO API key. Structured output uses
-Gemini's native response schema (response_mime_type="application/json" +
-response_schema), NOT the OpenAI response_format. Falls back to 2.5-flash-lite
+with Application Default Credentials — NO API key. Falls back to 2.5-flash-lite
 on rate limits, throttled per config.GEMINI_MIN_INTERVAL_S.
 
-The model call is injectable (`generate`), so scoring logic is testable offline.
+Two scoring modes (the model call is injectable, so logic is testable offline):
+  - Plain (default): native response schema (response_mime_type + response_schema)
+    forces clean JSON. Best when we already have a job description.
+  - Grounded (--ground): attaches the URL Context tool so Gemini fetches and reads
+    the ACTUAL posting URL before judging — essential for the new-grad feed, whose
+    entries are title-only. Vertex rejects response_schema together with a tool
+    ("controlled generation is not supported with URL Context tool"), so grounded
+    mode asks for JSON in the prompt and parses it leniently (_extract_json).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -90,18 +96,32 @@ class FitScore:
                 and self.match_rating >= config.MIN_MATCH_RATING)
 
 
-def build_user_prompt(company: str, title: str, description: str, location: str = "") -> str:
+def build_user_prompt(company: str, title: str, description: str, location: str = "",
+                      url: Optional[str] = None) -> str:
+    lines = [f"Company: {company}", f"Title: {title}", f"Location: {location}"]
     desc = (description or "").strip()
-    if desc:
-        body = f"Job description:\n{desc[:6000]}"
+    if url:
+        # Grounded mode: tell the model to read the real posting.
+        lines += [
+            f"Posting URL: {url}", "",
+            "READ the posting at the URL above and judge fit from its ACTUAL content "
+            "(responsibilities, required experience, seniority). If the page cannot be "
+            "retrieved, judge from the title, company, and your own knowledge — do not "
+            "penalize for that.",
+            "",
+            "Respond with ONLY a JSON object with exactly these fields: is_entry_level "
+            "(bool), is_good_fit (bool), match_rating (int 1-10), rationale (string), "
+            "suggested_angle (string). No markdown, no prose.",
+        ]
+        if desc:
+            lines += ["", f"(Aggregator snippet, may be partial:)\n{desc[:2000]}"]
+    elif desc:
+        lines += ["", f"Job description:\n{desc[:6000]}"]
     else:
-        body = ("Job description: (not provided — infer the typical responsibilities "
-                "for this title at this company and judge fit on that; do NOT penalize "
-                "the rating for the missing description).")
-    return (f"Company: {company}\n"
-            f"Title: {title}\n"
-            f"Location: {location}\n\n"
-            f"{body}")
+        lines += ["", "Job description: (not provided — infer the typical "
+                  "responsibilities for this title at this company and judge fit on "
+                  "that; do NOT penalize the rating for the missing description)."]
+    return "\n".join(lines)
 
 
 def _normalize(data: dict) -> FitScore:
@@ -119,17 +139,43 @@ def _normalize(data: dict) -> FitScore:
     )
 
 
-def score_job(company: str, title: str, description: str, location: str,
-              generate: Callable[[str], str]) -> FitScore:
-    """Score one posting. `generate(user_prompt) -> JSON string` (injectable)."""
-    raw = generate(build_user_prompt(company, title, description, location))
+def _extract_json(raw: str) -> dict:
+    """Parse a JSON object from a model reply, tolerating markdown fences/prose.
+
+    Plain mode returns clean JSON (schema-enforced); grounded mode (URL Context)
+    can't use a schema, so it may wrap JSON in ```json fences or add a stray line.
+    """
+    if not raw or not raw.strip():
+        raise ScorerError("model returned an empty response")
+    s = raw.strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", s, re.DOTALL)   # strip code fences
+    if m:
+        s = m.group(1).strip()
     try:
-        data = json.loads(raw)
-    except (TypeError, ValueError) as e:
-        raise ScorerError(f"model returned non-JSON: {e}") from e
+        data = json.loads(s)
+    except (TypeError, ValueError):
+        i, j = s.find("{"), s.rfind("}")                      # last resort: {...}
+        if 0 <= i < j:
+            try:
+                data = json.loads(s[i:j + 1])
+            except (TypeError, ValueError) as e:
+                raise ScorerError(f"model returned non-JSON: {e}") from e
+        else:
+            raise ScorerError("model returned non-JSON (no object found)")
     if not isinstance(data, dict):
         raise ScorerError("model JSON was not an object")
-    return _normalize(data)
+    return data
+
+
+def score_job(company: str, title: str, description: str, location: str,
+              generate: Callable[[str], str], url: Optional[str] = None) -> FitScore:
+    """Score one posting. `generate(user_prompt) -> JSON string` (injectable).
+
+    Pass `url` to enable grounded prompting (the generate() must have the URL
+    Context tool attached; see build_generate(grounded=True)).
+    """
+    raw = generate(build_user_prompt(company, title, description, location, url))
+    return _normalize(_extract_json(raw))
 
 
 def _is_rate_limit(exc: Exception) -> bool:
@@ -141,9 +187,14 @@ def _is_rate_limit(exc: Exception) -> bool:
 
 
 def build_generate(project: Optional[str] = None, location: Optional[str] = None,
-                   model: Optional[str] = None, fallback: Optional[str] = None
-                   ) -> Callable[[str], str]:
+                   model: Optional[str] = None, fallback: Optional[str] = None,
+                   grounded: bool = False) -> Callable[[str], str]:
     """Build the real Vertex-backed generate(). Requires ADC + a GCP project.
+
+    grounded=True attaches the URL Context tool so the model fetches the posting
+    URL in the prompt and judges from its real content. Vertex forbids a response
+    schema alongside a tool, so grounded mode relies on prompt-requested JSON
+    (parsed by _extract_json) instead of schema enforcement.
 
     Imports google-genai lazily so the rest of the tool runs without it.
     """
@@ -160,12 +211,20 @@ def build_generate(project: Optional[str] = None, location: Optional[str] = None
     client = genai.Client(vertexai=True, project=project, location=location)
     model = model or config.GEMINI_MODEL
     fallback = fallback or config.GEMINI_MODEL_FALLBACK
-    cfg = types.GenerateContentConfig(
-        system_instruction=build_system_instruction(config.load_candidate_profile()),
-        response_mime_type="application/json",
-        response_schema=RESPONSE_SCHEMA,
-        temperature=0.1,
-    )
+    si = build_system_instruction(config.load_candidate_profile())
+    if grounded:
+        cfg = types.GenerateContentConfig(
+            system_instruction=si,
+            tools=[types.Tool(url_context=types.UrlContext())],
+            temperature=0.1,
+        )
+    else:
+        cfg = types.GenerateContentConfig(
+            system_instruction=si,
+            response_mime_type="application/json",
+            response_schema=RESPONSE_SCHEMA,
+            temperature=0.1,
+        )
     state = {"last": 0.0}
 
     def generate(user_prompt: str) -> str:
