@@ -19,6 +19,7 @@ data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 data/serpapi_cache.json
+data/*.log
 
 # --- Generated report (may contain personal data) ---
 report.md
