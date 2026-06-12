@@ -1,17 +1,17 @@
-"""Step 5: LLM fit-scoring with Gemini 2.5 Flash via Vertex AI.
+"""Step 5: LLM fit-scoring with Gemini 3 Flash via Vertex AI.
 
 Uses the google-genai SDK configured for Vertex (vertexai=True, project+location)
-with Application Default Credentials — NO API key. Falls back to 2.5-flash-lite
-on rate limits, throttled per config.GEMINI_MIN_INTERVAL_S.
+with Application Default Credentials — NO API key. Throttled per
+config.GEMINI_MIN_INTERVAL_S; rate limits retry the same model with backoff.
 
 Two scoring modes (the model call is injectable, so logic is testable offline):
-  - Plain (default): native response schema (response_mime_type + response_schema)
-    forces clean JSON. Best when we already have a job description.
-  - Grounded (--ground): attaches the URL Context tool so Gemini fetches and reads
-    the ACTUAL posting URL before judging — essential for the new-grad feed, whose
-    entries are title-only. Vertex rejects response_schema together with a tool
-    ("controlled generation is not supported with URL Context tool"), so grounded
-    mode asks for JSON in the prompt and parses it leniently (_extract_json).
+  - Plain (default): native response schema forces clean JSON. Best when we
+    already have a job description.
+  - Grounded (--ground): also attaches the URL Context tool so Gemini fetches and
+    reads the ACTUAL posting URL before judging — essential for the new-grad feed,
+    whose entries are title-only. Gemini 3 allows the response schema together
+    with the tool, so grounded output stays schema-clean. (On older models that
+    reject the combo, _extract_json still parses prompt-requested JSON.)
 """
 from __future__ import annotations
 
@@ -142,8 +142,8 @@ def _normalize(data: dict) -> FitScore:
 def _extract_json(raw: str) -> dict:
     """Parse a JSON object from a model reply, tolerating markdown fences/prose.
 
-    Plain mode returns clean JSON (schema-enforced); grounded mode (URL Context)
-    can't use a schema, so it may wrap JSON in ```json fences or add a stray line.
+    Schema-enforced replies are already clean JSON; this also salvages replies
+    from models/configs that can't enforce a schema (fenced or prose-wrapped JSON).
     """
     if not raw or not raw.strip():
         raise ScorerError("model returned an empty response")
@@ -187,14 +187,17 @@ def _is_rate_limit(exc: Exception) -> bool:
 
 
 def build_generate(project: Optional[str] = None, location: Optional[str] = None,
-                   model: Optional[str] = None, fallback: Optional[str] = None,
-                   grounded: bool = False) -> Callable[[str], str]:
+                   model: Optional[str] = None, grounded: bool = False
+                   ) -> Callable[[str], str]:
     """Build the real Vertex-backed generate(). Requires ADC + a GCP project.
 
     grounded=True attaches the URL Context tool so the model fetches the posting
-    URL in the prompt and judges from its real content. Vertex forbids a response
-    schema alongside a tool, so grounded mode relies on prompt-requested JSON
-    (parsed by _extract_json) instead of schema enforcement.
+    URL in the prompt and judges from its real content. Gemini 3 allows the JSON
+    response schema alongside the tool, so grounded mode keeps strict structured
+    output (older models reject the combo — _extract_json still parses either way).
+
+    The default model (Gemini 3 Flash preview) is served only from the `global`
+    endpoint, so location defaults to config.GEMINI_LOCATION, NOT GCP_LOCATION.
 
     Imports google-genai lazily so the rest of the tool runs without it.
     """
@@ -204,46 +207,39 @@ def build_generate(project: Optional[str] = None, location: Optional[str] = None
     # Read env at call time: config captured these at import, possibly before
     # .env was loaded.
     project = project or os.getenv("GCP_PROJECT") or config.GCP_PROJECT
-    location = location or os.getenv("GCP_LOCATION") or config.GCP_LOCATION
+    location = location or os.getenv("GEMINI_LOCATION") or config.GEMINI_LOCATION
     if not project:
         raise ScorerError("GCP_PROJECT is not set (see .env / gcloud setup).")
 
     client = genai.Client(vertexai=True, project=project, location=location)
     model = model or config.GEMINI_MODEL
-    fallback = fallback or config.GEMINI_MODEL_FALLBACK
     si = build_system_instruction(config.load_candidate_profile())
+    cfg_kwargs = dict(system_instruction=si, response_mime_type="application/json",
+                      response_schema=RESPONSE_SCHEMA, temperature=0.1)
     if grounded:
-        cfg = types.GenerateContentConfig(
-            system_instruction=si,
-            tools=[types.Tool(url_context=types.UrlContext())],
-            temperature=0.1,
-        )
-    else:
-        cfg = types.GenerateContentConfig(
-            system_instruction=si,
-            response_mime_type="application/json",
-            response_schema=RESPONSE_SCHEMA,
-            temperature=0.1,
-        )
+        cfg_kwargs["tools"] = [types.Tool(url_context=types.UrlContext())]
+    cfg = types.GenerateContentConfig(**cfg_kwargs)
     state = {"last": 0.0}
 
     def generate(user_prompt: str) -> str:
-        wait = config.GEMINI_MIN_INTERVAL_S - (time.monotonic() - state["last"])
-        if wait > 0:
-            time.sleep(wait)
-        state["last"] = time.monotonic()
         last_err: Optional[Exception] = None
-        for mdl in (model, fallback):
+        # Retry the SAME model on rate limits (preview quota) with backoff —
+        # there's no lighter model that also supports schema+tool.
+        for attempt in range(config.HTTP_MAX_RETRIES):
+            wait = config.GEMINI_MIN_INTERVAL_S - (time.monotonic() - state["last"])
+            if wait > 0:
+                time.sleep(wait)
+            state["last"] = time.monotonic()
             try:
                 resp = client.models.generate_content(
-                    model=mdl, contents=user_prompt, config=cfg)
+                    model=model, contents=user_prompt, config=cfg)
                 return resp.text
             except Exception as e:  # noqa: BLE001 - normalize SDK errors
                 last_err = e
-                if _is_rate_limit(e) and mdl != fallback:
-                    time.sleep(config.HTTP_BACKOFF_BASE_S)
+                if _is_rate_limit(e):
+                    time.sleep(config.HTTP_BACKOFF_BASE_S ** attempt)
                     continue
                 raise ScorerError(str(e)) from e
-        raise ScorerError(f"rate limited on both models: {last_err}")
+        raise ScorerError(f"rate limited after {config.HTTP_MAX_RETRIES} retries: {last_err}")
 
     return generate

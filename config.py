@@ -32,8 +32,16 @@ GCP_LOCATION = os.getenv("GCP_LOCATION", "us-central1")
 
 # Gemini 1.5 models are RETIRED — do not use them. Confirm current IDs in the
 # Vertex docs if these ever stop resolving.
-GEMINI_MODEL = "gemini-2.5-flash"
-GEMINI_MODEL_FALLBACK = "gemini-2.5-flash-lite"   # used if 2.5-flash is rate-limited
+#
+# Gemini 3 Flash (preview) is the scorer model: unlike 2.5 it allows the JSON
+# response schema TOGETHER with the URL Context tool (so grounded scoring keeps
+# strict structured output), and it reasons better about job leveling. It is
+# served ONLY from the `global` endpoint — hence GEMINI_LOCATION below, which the
+# scorer uses instead of GCP_LOCATION. If the preview ID stops resolving, fall
+# back to "gemini-2.5-flash" (GA, us-central1) — but note 2.5 cannot combine the
+# schema with a tool, so grounded mode there relies on lenient JSON parsing.
+GEMINI_MODEL = "gemini-3-flash-preview"
+GEMINI_LOCATION = os.getenv("GEMINI_LOCATION") or "global"
 
 # Minimum LLM match rating (1-10) to surface a job in the final report.
 MIN_MATCH_RATING = 7
