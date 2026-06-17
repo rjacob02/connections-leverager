@@ -27,12 +27,16 @@ COLUMNS = [
 
 
 def _intro_paths(conn, company_id: int) -> str:
-    """'Name — position (via Alice and Bob)' per person, joined with ' ; '."""
-    parts = []
+    """One '• Name — position (via Alice and Bob)' per line (newline-separated).
+
+    Newlines render as a clean vertical list in a wrapped Sheet/CSV cell, instead
+    of one long run-on line.
+    """
+    lines = []
     for c in report_mod._company_contacts(conn, company_id):
         pos = f" — {' / '.join(c['positions'])}" if c["positions"] else ""
-        parts.append(f"{c['name'] or '(no name)'}{pos} (via {report_mod._via(c['friends'])})")
-    return " ; ".join(parts)
+        lines.append(f"• {c['name'] or '(no name)'}{pos} (via {report_mod._via(c['friends'])})")
+    return "\n".join(lines)
 
 
 def build_rows(conn) -> list[dict]:

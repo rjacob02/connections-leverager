@@ -150,15 +150,32 @@ def _read_preserved(svc, sheet_id: str, tab: str) -> dict:
 
 
 def _format_header(svc, sheet_id: str, tab_gid: int, ncols: int) -> None:
-    svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [
+    cols = export_csv.COLUMNS
+    requests = [
+        # Freeze the header row.
         {"updateSheetProperties": {
             "properties": {"sheetId": tab_gid, "gridProperties": {"frozenRowCount": 1}},
             "fields": "gridProperties.frozenRowCount"}},
+        # Wrap text + top-align every cell so multi-line cells read as lists.
+        {"repeatCell": {
+            "range": {"sheetId": tab_gid},
+            "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP", "verticalAlignment": "TOP"}},
+            "fields": "userEnteredFormat.wrapStrategy,userEnteredFormat.verticalAlignment"}},
+        # Bold the header row.
         {"repeatCell": {
             "range": {"sheetId": tab_gid, "startRowIndex": 0, "endRowIndex": 1},
             "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
             "fields": "userEnteredFormat.textFormat.bold"}},
-    ]}).execute()
+    ]
+    # Widen the text-heavy columns so the wrapped lists aren't cramped.
+    for name, px in (("Role", 280), ("Intro Paths", 440), ("Why It Fits", 380), ("Angle", 300)):
+        if name in cols:
+            i = cols.index(name)
+            requests.append({"updateDimensionProperties": {
+                "range": {"sheetId": tab_gid, "dimension": "COLUMNS",
+                          "startIndex": i, "endIndex": i + 1},
+                "properties": {"pixelSize": px}, "fields": "pixelSize"}})
+    svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": requests}).execute()
 
 
 def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
