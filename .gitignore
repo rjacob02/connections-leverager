@@ -23,6 +23,7 @@ data/*.log
 
 # --- Generated report (may contain personal data) ---
 report.md
+report.csv
 
 # --- Your résumé (PII) drives LLM scoring but stays local ---
 profile.md
