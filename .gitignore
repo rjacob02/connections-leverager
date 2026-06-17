@@ -1,5 +1,9 @@
 # --- Secrets / environment ---
 .env
+# Service-account keys (Google Sheets sync) — keep these OUT of the repo.
+*-sa.json
+*service-account*.json
+*.sa.json
 
 # --- Python / virtualenv ---
 venv/

@@ -184,15 +184,17 @@ venv/bin/python main.py --report --sheets     # or: venv/bin/python gsheets.py
 - **`export_csv.py`** writes `report.csv` — the same warm-first, deduped matches
   plus blank **Status / Applied Date / Notes** columns. Open in Excel/Sheets.
 - **`gsheets.py`** (or `--report --sheets`) pushes the matches into a Google
-  Sheet via the Sheets API using your existing ADC (no key file). It's
-  **merge-safe**: re-running refreshes the matches but preserves your Status /
-  Applied Date / Notes (matched on Company + Role). One-time scope grant:
-  ```bash
-  gcloud auth application-default login \
-    --scopes=https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/spreadsheets
-  ```
-  Leave `GSHEET_ID` blank in `.env` to create a sheet on the first run (it prints
-  the id to paste back); set it so later runs update the same sheet.
+  Sheet via the Sheets API. It's **merge-safe**: re-running refreshes the matches
+  but preserves your Status / Applied Date / Notes (matched on Company + Role).
+  Auth uses a **service account** (Google now blocks the default gcloud client
+  from Workspace scopes); the SA key is used only for Sheets, so your Vertex ADC
+  is untouched. One-time setup:
+  1. GCP console → **IAM & Admin → Service Accounts** → create one (no roles needed)
+     → **Keys → Add key → JSON**; save it outside the repo (e.g.
+     `~/.config/connections-leverager-sa.json`).
+  2. Create a Google Sheet, **Share it (Editor)** with the SA's email
+     (`…@<project>.iam.gserviceaccount.com`).
+  3. In `.env`: set `GSHEET_SA_KEY` to the key path and `GSHEET_ID` to the sheet id.
 
 SerpApi spend: ~3 role-family searches per company. A full niche run (~128
 companies) ≈ 384 searches, so ~2 runs/month on the 1,000/month Starter plan.

@@ -5,19 +5,24 @@ wiping your tracking: your Status / Applied Date / Notes are matched back on
 Company + Role. Additive — report.md, report.csv, and all scoring/report logic
 are untouched. Same rows/ordering as export_csv.py (warm-first, deduped).
 
-One-time setup (the Sheets API is enabled; ADC also needs the Sheets scope —
-cloud-platform does NOT cover Workspace APIs):
+Auth: a SERVICE ACCOUNT key (GSHEET_SA_KEY) — Google now blocks the default
+gcloud client from Workspace scopes, so user ADC + the spreadsheets scope no
+longer works. The SA key is used ONLY for Sheets; your Vertex ADC is untouched.
 
-    gcloud auth application-default login \\
-      --scopes=https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/spreadsheets
+One-time setup (the Sheets API is enabled):
+  1. GCP console → IAM & Admin → Service Accounts → create one (no roles needed).
+  2. Keys → Add key → JSON → download it; store OUTSIDE the repo
+     (e.g. ~/.config/connections-leverager-sa.json) and set GSHEET_SA_KEY to it.
+  3. Create a Google Sheet, Share it (Editor) with the SA's email
+     (…@<project>.iam.gserviceaccount.com), and put its id in GSHEET_ID.
 
 Config (.env):
-  GSHEET_ID   target spreadsheet id. Omit on the first run to create one — its id
-              is printed; add it to .env so later runs update the same sheet.
-  GSHEET_TAB  worksheet/tab name (default "Matches").
+  GSHEET_SA_KEY  path to the service-account JSON key.
+  GSHEET_ID      target spreadsheet id (required — the SA can't make a sheet you'd see).
+  GSHEET_TAB     worksheet/tab name (default "Matches").
 
 Usage:
-  venv/bin/python gsheets.py            # create (first run) or update GSHEET_ID
+  venv/bin/python gsheets.py
   venv/bin/python main.py --report --sheets
 """
 from __future__ import annotations
@@ -29,12 +34,7 @@ import config
 import db
 import export_csv
 
-# Sheets needs its own scope; keep cloud-platform too so the same ADC still
-# serves Vertex. (For user ADC the scopes are fixed at login — see the header.)
-SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/cloud-platform",
-]
+SHEETS_SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 PRESERVE = ("Status", "Applied Date", "Notes")   # user-owned columns, never overwritten
 KEY_COLS = ("Company", "Role")                   # stable identity of a match row
 SPREADSHEET_TITLE = "Connections Leverager — Job Matches"
@@ -44,11 +44,27 @@ class SheetsError(Exception):
     """Raised with an actionable message (e.g. missing Sheets scope)."""
 
 
-def _service():
-    import google.auth
+def _service(sa_key: str | None):
     from googleapiclient.discovery import build
-    creds, _ = google.auth.default(scopes=SCOPES)
+    if sa_key:
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_file(
+            sa_key, scopes=SHEETS_SCOPES)
+    else:
+        import google.auth
+        creds, _ = google.auth.default(scopes=SHEETS_SCOPES)
     return build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+
+def _sa_email(sa_key: str | None) -> str:
+    if not sa_key:
+        return ""
+    import json
+    try:
+        with open(sa_key) as f:
+            return json.load(f).get("client_email", "")
+    except OSError:
+        return ""
 
 
 def _is_scope_error(err) -> bool:
@@ -56,6 +72,12 @@ def _is_scope_error(err) -> bool:
     return ("accesstokenscopeinsufficient" in s or "insufficient authentication scopes" in s
             or "request had insufficient authentication scopes" in s
             or ("403" in s and "scope" in s))
+
+
+def _is_permission_error(err) -> bool:
+    s = str(err).lower()
+    return ("permission_denied" in s or "403" in s
+            or "the caller does not have permission" in s) and not _is_scope_error(err)
 
 
 def _tab_id(svc, sheet_id: str, tab: str):
@@ -118,12 +140,22 @@ def _format_header(svc, sheet_id: str, tab_gid: int, ncols: int) -> None:
     ]}).execute()
 
 
-def sync(rows: list[dict], columns: list[str],
-         sheet_id: str | None = None, tab: str = "Matches") -> tuple[str, bool]:
-    """Create-or-update the sheet; preserve user columns. Returns (sheet_id, created)."""
+def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
+         tab: str = "Matches", sa_key: str | None = None) -> tuple[str, bool]:
+    """Create-or-update the sheet; preserve user columns. Returns (sheet_id, created).
+
+    With a service-account key, GSHEET_ID is required: a SA-created sheet would
+    live in the robot's Drive, invisible to you. Create + share one yourself.
+    """
     from googleapiclient.errors import HttpError
+    if sa_key and not sheet_id:
+        raise SheetsError(
+            "GSHEET_ID is required when using a service account. Create a Google "
+            f"Sheet, Share it (Editor) with {_sa_email(sa_key) or 'the SA email'}, "
+            "and set GSHEET_ID to its id. (A service account can't create a sheet "
+            "you'd be able to see.)")
     try:
-        svc = _service()
+        svc = _service(sa_key)
         created = sheet_id is None
         if created:
             sheet_id = _create(svc, tab)
@@ -145,11 +177,13 @@ def sync(rows: list[dict], columns: list[str],
         return sheet_id, created
     except HttpError as e:
         if _is_scope_error(e):
+            raise SheetsError("Sheets scope missing on the credentials — the SA key "
+                              "must request the spreadsheets scope.") from e
+        if _is_permission_error(e):
+            who = _sa_email(sa_key) or "the service account"
             raise SheetsError(
-                "Google Sheets access denied — your ADC lacks the Sheets scope. Run:\n"
-                "  gcloud auth application-default login \\\n"
-                "    --scopes=https://www.googleapis.com/auth/cloud-platform,"
-                "https://www.googleapis.com/auth/spreadsheets") from e
+                f"Access denied to the sheet. Open it → Share → add {who} as Editor, "
+                "and confirm GSHEET_ID is correct.") from e
         raise SheetsError(str(e)) from e
 
 
@@ -158,13 +192,15 @@ def main(argv=None) -> int:
     load_dotenv()
     sheet_id = os.getenv("GSHEET_ID")
     tab = os.getenv("GSHEET_TAB", "Matches")
+    sa_key = os.getenv("GSHEET_SA_KEY")
     conn = db.connect()
     try:
         rows = export_csv.build_rows(conn)
     finally:
         conn.close()
     try:
-        sheet_id, created = sync(rows, export_csv.COLUMNS, sheet_id=sheet_id, tab=tab)
+        sheet_id, created = sync(rows, export_csv.COLUMNS, sheet_id=sheet_id,
+                                 tab=tab, sa_key=sa_key)
     except SheetsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
