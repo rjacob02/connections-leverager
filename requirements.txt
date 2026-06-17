@@ -8,6 +8,10 @@ python-dotenv>=1.0   # load secrets from .env
 # configured with vertexai=True. Do NOT use the OpenAI SDK.
 google-genai>=1.0
 
+# Optional: push the match report into a Google Sheet (gsheets.py / --report --sheets).
+# Uses ADC (same as Vertex) with the Sheets scope added — no key file.
+google-api-python-client>=2.100
+
 # storage uses sqlite3 from the stdlib — no dependency needed.
 
 # --- dev / test ---

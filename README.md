@@ -171,7 +171,28 @@ venv/bin/python main.py --score --ground          # READ each posting URL (see b
 
 # Write report.md of qualifying matches (local, no cost):
 venv/bin/python main.py --report
+
+# Export the matches to a CSV application tracker (local, no cost):
+venv/bin/python export_csv.py                 # -> report.csv
+
+# Sync the matches into a Google Sheet (merge-safe; keeps your Status/Notes):
+venv/bin/python main.py --report --sheets     # or: venv/bin/python gsheets.py
 ```
+
+### Track applications in a CSV or Google Sheet
+
+- **`export_csv.py`** writes `report.csv` — the same warm-first, deduped matches
+  plus blank **Status / Applied Date / Notes** columns. Open in Excel/Sheets.
+- **`gsheets.py`** (or `--report --sheets`) pushes the matches into a Google
+  Sheet via the Sheets API using your existing ADC (no key file). It's
+  **merge-safe**: re-running refreshes the matches but preserves your Status /
+  Applied Date / Notes (matched on Company + Role). One-time scope grant:
+  ```bash
+  gcloud auth application-default login \
+    --scopes=https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/spreadsheets
+  ```
+  Leave `GSHEET_ID` blank in `.env` to create a sheet on the first run (it prints
+  the id to paste back); set it so later runs update the same sheet.
 
 SerpApi spend: ~3 role-family searches per company. A full niche run (~128
 companies) ≈ 384 searches, so ~2 runs/month on the 1,000/month Starter plan.
@@ -192,6 +213,7 @@ Full CLI:
 --network-only    with --score: only score companies where you have a connection
 --ground          with --score: read each posting URL via Vertex URL Context tool
 --report          write report.md of qualifying matches (DB only, no cost)
+--sheets          with --report: also sync matches to a Google Sheet (merge-safe)
 --tier            restrict to niche-matching companies (+ target companies)
 --limit N         top-N companies (0 = all)
 --companies "A,B" extra target companies to search regardless of connections
@@ -219,6 +241,8 @@ jobs.py                    SerpApi Google Jobs source
 newgrad.py                 SimplifyJobs/New-Grad-Positions feed (free source)
 scorer.py                  Gemini (Vertex AI) fit-scoring
 report.py                  report.md of qualifying matches
+export_csv.py              report.csv application tracker (warm-first, deduped)
+gsheets.py                 merge-safe sync of matches to a Google Sheet (ADC)
 main.py                    CLI orchestrator
 profile.md                 your résumé (gitignored) — drives scoring
 config/company_aliases.json  variant → canonical company-name map

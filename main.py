@@ -82,6 +82,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report", action="store_true",
                    help="Write report.md of qualifying matches from the DB. "
                         "Local only, no cost.")
+    p.add_argument("--sheets", action="store_true",
+                   help="With --report: also sync matches to a Google Sheet "
+                        "(merge-safe; needs GSHEET_ID in .env + Sheets ADC scope). "
+                        "See gsheets.py.")
     p.add_argument("--db", default=str(config.DB_PATH),
                    help=f"SQLite database file. Default: {config.DB_PATH}")
     p.add_argument("--dry-run", action="store_true",
@@ -487,11 +491,29 @@ def run_report(args) -> int:
     try:
         path, n = report_mod.write_report(conn)
         md, _ = report_mod.build_report(conn)
+        rows = None
+        if args.sheets:   # build rows while the connection is open
+            import export_csv
+            rows = export_csv.build_rows(conn)
     finally:
         conn.close()
     print(md)
     print("-" * 78)
     print(f"Wrote {n} match(es) to {path}")
+
+    if args.sheets:   # best-effort: never let a Sheets hiccup fail the report
+        import export_csv
+        import gsheets
+        try:
+            sheet_id, created = gsheets.sync(
+                rows, export_csv.COLUMNS,
+                sheet_id=os.getenv("GSHEET_ID"), tab=os.getenv("GSHEET_TAB", "Matches"))
+            url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+            print(f"Synced to Google Sheet -> {url}")
+            if created:
+                print(f"  New sheet created — add to .env: GSHEET_ID={sheet_id}")
+        except gsheets.SheetsError as e:
+            print(f"Sheets sync skipped: {e}", file=sys.stderr)
     return 0
 
 
