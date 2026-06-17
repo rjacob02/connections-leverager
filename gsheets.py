@@ -5,21 +5,25 @@ wiping your tracking: your Status / Applied Date / Notes are matched back on
 Company + Role. Additive — report.md, report.csv, and all scoring/report logic
 are untouched. Same rows/ordering as export_csv.py (warm-first, deduped).
 
-Auth: a SERVICE ACCOUNT key (GSHEET_SA_KEY) — Google now blocks the default
-gcloud client from Workspace scopes, so user ADC + the spreadsheets scope no
-longer works. The SA key is used ONLY for Sheets; your Vertex ADC is untouched.
+Auth: SERVICE ACCOUNT IMPERSONATION (no key file). Google blocks the default
+gcloud client from Workspace scopes, and many orgs block SA key downloads, so
+neither user-ADC-with-Sheets-scope nor a SA key works. Instead your existing
+user ADC (cloud-platform scope — already set up for Vertex) mints a short-lived
+token for a service account, scoped to Sheets. Vertex auth is untouched.
 
 One-time setup (the Sheets API is enabled):
   1. GCP console → IAM & Admin → Service Accounts → create one (no roles needed).
-  2. Keys → Add key → JSON → download it; store OUTSIDE the repo
-     (e.g. ~/.config/connections-leverager-sa.json) and set GSHEET_SA_KEY to it.
+  2. Grant YOUR user account "Service Account Token Creator"
+     (roles/iam.serviceAccountTokenCreator) ON that service account, so your ADC
+     may impersonate it. (Also enable the IAM Service Account Credentials API.)
   3. Create a Google Sheet, Share it (Editor) with the SA's email
      (…@<project>.iam.gserviceaccount.com), and put its id in GSHEET_ID.
 
 Config (.env):
-  GSHEET_SA_KEY  path to the service-account JSON key.
-  GSHEET_ID      target spreadsheet id (required — the SA can't make a sheet you'd see).
-  GSHEET_TAB     worksheet/tab name (default "Matches").
+  GSHEET_SA_IMPERSONATE  the service-account email to impersonate (no key needed).
+  GSHEET_ID              target spreadsheet id (required — the SA can't make a sheet you'd see).
+  GSHEET_TAB             worksheet/tab name (default "Matches").
+  GSHEET_SA_KEY          (alt, if your org allows keys) path to a SA JSON key instead.
 
 Usage:
   venv/bin/python gsheets.py
@@ -44,9 +48,19 @@ class SheetsError(Exception):
     """Raised with an actionable message (e.g. missing Sheets scope)."""
 
 
-def _service(sa_key: str | None):
+def _service(sa_key: str | None = None, impersonate: str | None = None):
     from googleapiclient.discovery import build
-    if sa_key:
+    if impersonate:
+        # User ADC (cloud-platform) mints a short-lived, Sheets-scoped token for
+        # the SA. No key file; sidesteps the Workspace-scope block on user login.
+        import google.auth
+        from google.auth import impersonated_credentials
+        source, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        creds = impersonated_credentials.Credentials(
+            source_credentials=source, target_principal=impersonate,
+            target_scopes=SHEETS_SCOPES, lifetime=3600)
+    elif sa_key:
         from google.oauth2 import service_account
         creds = service_account.Credentials.from_service_account_file(
             sa_key, scopes=SHEETS_SCOPES)
@@ -78,6 +92,13 @@ def _is_permission_error(err) -> bool:
     s = str(err).lower()
     return ("permission_denied" in s or "403" in s
             or "the caller does not have permission" in s) and not _is_scope_error(err)
+
+
+def _is_impersonation_error(err) -> bool:
+    s = str(err).lower()
+    return ("iam.serviceaccounts.getaccesstoken" in s or "token creator" in s
+            or "unable to acquire impersonated credentials" in s
+            or "iamcredentials" in s)
 
 
 def _tab_id(svc, sheet_id: str, tab: str):
@@ -141,21 +162,22 @@ def _format_header(svc, sheet_id: str, tab_gid: int, ncols: int) -> None:
 
 
 def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
-         tab: str = "Matches", sa_key: str | None = None) -> tuple[str, bool]:
+         tab: str = "Matches", sa_key: str | None = None,
+         impersonate: str | None = None) -> tuple[str, bool]:
     """Create-or-update the sheet; preserve user columns. Returns (sheet_id, created).
 
-    With a service-account key, GSHEET_ID is required: a SA-created sheet would
-    live in the robot's Drive, invisible to you. Create + share one yourself.
+    With a service account (impersonation or key), GSHEET_ID is required: a
+    SA-created sheet would live in the robot's Drive, invisible to you — so
+    create + share one yourself.
     """
-    from googleapiclient.errors import HttpError
-    if sa_key and not sheet_id:
+    who = impersonate or _sa_email(sa_key) or "the service account"
+    if (impersonate or sa_key) and not sheet_id:
         raise SheetsError(
-            "GSHEET_ID is required when using a service account. Create a Google "
-            f"Sheet, Share it (Editor) with {_sa_email(sa_key) or 'the SA email'}, "
-            "and set GSHEET_ID to its id. (A service account can't create a sheet "
-            "you'd be able to see.)")
+            f"GSHEET_ID is required with a service account. Create a Google Sheet, "
+            f"Share it (Editor) with {who}, and set GSHEET_ID to its id. "
+            "(A service account can't create a sheet you'd be able to see.)")
     try:
-        svc = _service(sa_key)
+        svc = _service(sa_key=sa_key, impersonate=impersonate)
         created = sheet_id is None
         if created:
             sheet_id = _create(svc, tab)
@@ -175,12 +197,16 @@ def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
             valueInputOption="RAW", body={"values": data}).execute()
         _format_header(svc, sheet_id, tab_gid, len(columns))
         return sheet_id, created
-    except HttpError as e:
+    except Exception as e:   # noqa: BLE001 — classify SDK/auth errors into one message
+        if _is_impersonation_error(e):
+            raise SheetsError(
+                f"Could not impersonate {who}. Grant your account "
+                "'Service Account Token Creator' (roles/iam.serviceAccountTokenCreator) "
+                "ON that service account, and enable the IAM Service Account "
+                "Credentials API.") from e
         if _is_scope_error(e):
-            raise SheetsError("Sheets scope missing on the credentials — the SA key "
-                              "must request the spreadsheets scope.") from e
+            raise SheetsError("Sheets scope missing on the credentials.") from e
         if _is_permission_error(e):
-            who = _sa_email(sa_key) or "the service account"
             raise SheetsError(
                 f"Access denied to the sheet. Open it → Share → add {who} as Editor, "
                 "and confirm GSHEET_ID is correct.") from e
@@ -193,6 +219,7 @@ def main(argv=None) -> int:
     sheet_id = os.getenv("GSHEET_ID")
     tab = os.getenv("GSHEET_TAB", "Matches")
     sa_key = os.getenv("GSHEET_SA_KEY")
+    impersonate = os.getenv("GSHEET_SA_IMPERSONATE")
     conn = db.connect()
     try:
         rows = export_csv.build_rows(conn)
@@ -200,7 +227,7 @@ def main(argv=None) -> int:
         conn.close()
     try:
         sheet_id, created = sync(rows, export_csv.COLUMNS, sheet_id=sheet_id,
-                                 tab=tab, sa_key=sa_key)
+                                 tab=tab, sa_key=sa_key, impersonate=impersonate)
     except SheetsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

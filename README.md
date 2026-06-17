@@ -186,15 +186,18 @@ venv/bin/python main.py --report --sheets     # or: venv/bin/python gsheets.py
 - **`gsheets.py`** (or `--report --sheets`) pushes the matches into a Google
   Sheet via the Sheets API. It's **merge-safe**: re-running refreshes the matches
   but preserves your Status / Applied Date / Notes (matched on Company + Role).
-  Auth uses a **service account** (Google now blocks the default gcloud client
-  from Workspace scopes); the SA key is used only for Sheets, so your Vertex ADC
-  is untouched. One-time setup:
-  1. GCP console → **IAM & Admin → Service Accounts** → create one (no roles needed)
-     → **Keys → Add key → JSON**; save it outside the repo (e.g.
-     `~/.config/connections-leverager-sa.json`).
-  2. Create a Google Sheet, **Share it (Editor)** with the SA's email
-     (`…@<project>.iam.gserviceaccount.com`).
-  3. In `.env`: set `GSHEET_SA_KEY` to the key path and `GSHEET_ID` to the sheet id.
+  Auth uses **service-account impersonation** (no key file): Google blocks the
+  default gcloud client from Workspace scopes, and many orgs block SA keys, so
+  your existing user ADC mints a short-lived Sheets token for a service account.
+  Vertex auth is untouched. One-time setup:
+  1. GCP console → **IAM & Admin → Service Accounts** → create one (no roles needed).
+  2. Grant **your** user **Service Account Token Creator**
+     (`roles/iam.serviceAccountTokenCreator`) **on that SA**, and enable the
+     **IAM Service Account Credentials API**.
+  3. Create a Google Sheet, **Share it (Editor)** with the SA's email.
+  4. In `.env`: set `GSHEET_SA_IMPERSONATE` to the SA email and `GSHEET_ID` to the
+     sheet id. (If your org *does* allow SA keys, you can instead set
+     `GSHEET_SA_KEY` to a downloaded JSON key.)
 
 SerpApi spend: ~3 role-family searches per company. A full niche run (~128
 companies) ≈ 384 searches, so ~2 runs/month on the 1,000/month Starter plan.

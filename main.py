@@ -508,7 +508,8 @@ def run_report(args) -> int:
             sheet_id, created = gsheets.sync(
                 rows, export_csv.COLUMNS,
                 sheet_id=os.getenv("GSHEET_ID"), tab=os.getenv("GSHEET_TAB", "Matches"),
-                sa_key=os.getenv("GSHEET_SA_KEY"))
+                sa_key=os.getenv("GSHEET_SA_KEY"),
+                impersonate=os.getenv("GSHEET_SA_IMPERSONATE"))
             url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
             print(f"Synced to Google Sheet -> {url}")
             if created:
