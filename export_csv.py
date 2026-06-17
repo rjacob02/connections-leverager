@@ -21,8 +21,9 @@ import report as report_mod
 CSV_PATH = config.PROJECT_ROOT / "report.csv"
 
 COLUMNS = [
-    "Status", "Applied Date", "Tier", "Rating", "Contacts", "Company", "Role",
-    "Intro Paths", "Link", "All Links", "Postings", "Why It Fits", "Angle", "Notes",
+    "Status", "Applied Date", "Notes", "Rating", "Company", "Role",
+    "Intro Paths", "Link", "All Links", "Postings", "Why It Fits", "Angle",
+    "Tier", "Contacts",
 ]
 
 
