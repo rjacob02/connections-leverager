@@ -184,8 +184,18 @@ venv/bin/python main.py --report --sheets     # or: venv/bin/python gsheets.py
 - **`export_csv.py`** writes `report.csv` — the same warm-first, deduped matches
   plus blank **Status / Applied Date / Notes** columns. Open in Excel/Sheets.
 - **`gsheets.py`** (or `--report --sheets`) pushes the matches into a Google
-  Sheet via the Sheets API. It's **merge-safe**: re-running refreshes the matches
-  but preserves your Status / Applied Date / Notes (matched on Company + Role).
+  Sheet via the Sheets API, across several tabs (it only touches the ones it
+  owns — any "Manual" tab you keep is left alone):
+  - **Matches** — every qualifying role; your Status / Applied Date / Notes are
+    preserved (matched on Company + Role).
+  - **one tab per helper** (named by the mutual friend) — the companies *they*
+    can introduce you to, one row each, with their contacts, an **Overlap With**
+    column (naming any other helper who also knows that company; those rows are
+    highlighted), a **Can Intro?** checkbox, and a **Note**. Checkbox + note are
+    theirs and are preserved on re-sync.
+  - **Cold** — companies with no connection; Status / Note preserved.
+
+  It's **merge-safe**: re-running refreshes the data but never wipes anyone's edits.
   Auth uses **service-account impersonation** (no key file): Google blocks the
   default gcloud client from Workspace scopes, and many orgs block SA keys, so
   your existing user ADC mints a short-lived Sheets token for a service account.

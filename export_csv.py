@@ -79,6 +79,64 @@ def build_rows(conn) -> list[dict]:
     return rows
 
 
+def _friend_contacts(conn, company_id: int, friend: str) -> str:
+    """One '• Name — position' line per person THIS friend knows at the company."""
+    from collections import OrderedDict
+    rows = conn.execute(
+        "SELECT name, position FROM connections WHERE company_id = ? AND mutual_friend = ?",
+        (company_id, friend)).fetchall()
+    people: "OrderedDict[str, dict]" = OrderedDict()
+    for r in rows:
+        nm = (r["name"] or "").strip()
+        p = people.setdefault(nm.lower(), {"name": nm, "pos": []})
+        pos = (r["position"] or "").strip()
+        if pos and pos not in p["pos"]:
+            p["pos"].append(pos)
+    return "\n".join(
+        f"• {p['name'] or '(no name)'}" + (f" — {' / '.join(p['pos'])}" if p["pos"] else "")
+        for p in people.values())
+
+
+def build_outreach(conn) -> tuple[list[str], list[dict]]:
+    """Per-company outreach data for the helper/cold tabs.
+
+    Returns (helpers, companies). `helpers` is the sorted list of mutual friends.
+    Each company dict has: company, company_id, roles (qualifying count), best
+    (max rating), top_role, link (best role's url), friends (list of helpers who
+    connect there), by_friend ({friend: bulleted contact list}).
+    """
+    rows = conn.execute(
+        """SELECT j.company_id, j.match_rating, j.job_title, j.job_url, c.display_name
+             FROM jobs j JOIN companies c USING (company_id)
+            WHERE j.is_entry_level = 1 AND j.is_good_match = 1 AND j.match_rating >= ?
+         ORDER BY j.match_rating DESC, j.job_title""",
+        (config.MIN_MATCH_RATING,)).fetchall()
+    comp: dict[int, dict] = {}
+    for r in rows:
+        d = comp.get(r["company_id"])
+        if d is None:
+            comp[r["company_id"]] = {
+                "company": r["display_name"], "company_id": r["company_id"],
+                "roles": 1, "best": r["match_rating"],
+                "top_role": r["job_title"], "link": r["job_url"]}
+        else:
+            d["roles"] += 1
+            if r["match_rating"] > d["best"]:
+                d["best"], d["top_role"], d["link"] = (
+                    r["match_rating"], r["job_title"], r["job_url"])
+
+    helpers: set[str] = set()
+    for cid, d in comp.items():
+        fr = conn.execute(
+            "SELECT DISTINCT mutual_friend FROM connections WHERE company_id = ?",
+            (cid,)).fetchall()
+        friends = sorted({x["mutual_friend"] for x in fr if x["mutual_friend"]})
+        d["friends"] = friends
+        d["by_friend"] = {f: _friend_contacts(conn, cid, f) for f in friends}
+        helpers.update(friends)
+    return sorted(helpers), list(comp.values())
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     out = Path(argv[0]) if argv else CSV_PATH

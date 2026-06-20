@@ -491,31 +491,26 @@ def run_report(args) -> int:
     try:
         path, n = report_mod.write_report(conn)
         md, _ = report_mod.build_report(conn)
-        rows = None
-        if args.sheets:   # build rows while the connection is open
-            import export_csv
-            rows = export_csv.build_rows(conn)
+        print(md)
+        print("-" * 78)
+        print(f"Wrote {n} match(es) to {path}")
+
+        if args.sheets:   # best-effort: never let a Sheets hiccup fail the report
+            import gsheets
+            try:
+                s = gsheets.sync_all(
+                    conn, os.getenv("GSHEET_ID"),
+                    sa_key=os.getenv("GSHEET_SA_KEY"),
+                    impersonate=os.getenv("GSHEET_SA_IMPERSONATE"),
+                    matches_tab=os.getenv("GSHEET_TAB", "Matches"))
+                url = f"https://docs.google.com/spreadsheets/d/{s['sheet_id']}/edit"
+                helpers = ", ".join(f"{f} {c}" for f, c in s["helpers"].items())
+                print(f"Synced to Google Sheet -> {url}")
+                print(f"  Matches {s['matches']} | {helpers} | Cold {s['cold']}")
+            except gsheets.SheetsError as e:
+                print(f"Sheets sync skipped: {e}", file=sys.stderr)
     finally:
         conn.close()
-    print(md)
-    print("-" * 78)
-    print(f"Wrote {n} match(es) to {path}")
-
-    if args.sheets:   # best-effort: never let a Sheets hiccup fail the report
-        import export_csv
-        import gsheets
-        try:
-            sheet_id, created = gsheets.sync(
-                rows, export_csv.COLUMNS,
-                sheet_id=os.getenv("GSHEET_ID"), tab=os.getenv("GSHEET_TAB", "Matches"),
-                sa_key=os.getenv("GSHEET_SA_KEY"),
-                impersonate=os.getenv("GSHEET_SA_IMPERSONATE"))
-            url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
-            print(f"Synced to Google Sheet -> {url}")
-            if created:
-                print(f"  New sheet created — add to .env: GSHEET_ID={sheet_id}")
-        except gsheets.SheetsError as e:
-            print(f"Sheets sync skipped: {e}", file=sys.stderr)
     return 0
 
 

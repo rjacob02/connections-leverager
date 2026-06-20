@@ -1,9 +1,18 @@
 """Sync qualifying matches into a Google Sheet (merge-safe), via the Sheets API.
 
-Uses your existing ADC (no key file). Re-running refreshes the matches WITHOUT
-wiping your tracking: your Status / Applied Date / Notes are matched back on
-Company + Role. Additive — report.md, report.csv, and all scoring/report logic
-are untouched. Same rows/ordering as export_csv.py (warm-first, deduped).
+Writes several tabs and OWNS only these — any other tab you keep (e.g. "Manual")
+is never read or touched:
+  - "Matches": every qualifying role (warm-first, deduped); your application
+    tracking (Status / Applied Date / Notes) is preserved by Company + Role.
+  - one tab per helper (named by the mutual friend): the COMPANIES that friend
+    can introduce you to, one row each, with their own contacts, an "Overlap
+    With" column naming any other helper who also knows that company (those rows
+    are highlighted), a "Can Intro?" checkbox, and a "Note" — the last two are
+    theirs to fill and are preserved across re-syncs (keyed by Company).
+  - "Cold": companies with no connection (apply directly); Status / Note preserved.
+
+Re-running refreshes the data but never wipes anyone's edits. Additive —
+report.md, report.csv, and all scoring/report logic are untouched.
 
 Auth: SERVICE ACCOUNT IMPERSONATION (no key file). Google blocks the default
 gcloud client from Workspace scopes, and many orgs block SA key downloads, so
@@ -39,13 +48,26 @@ import db
 import export_csv
 
 SHEETS_SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-PRESERVE = ("Status", "Applied Date", "Notes")   # user-owned columns, never overwritten
-KEY_COLS = ("Company", "Role")                   # stable identity of a match row
-SPREADSHEET_TITLE = "Connections Leverager — Job Matches"
+
+# Tabs this tool owns and rewrites. Any OTHER tab in the spreadsheet (e.g. a
+# "Manual" tab you keep yourself) is never read or touched.
+HELPER_COLS = ["Company", "Open Roles", "Best Fit", "Your Contacts",
+               "Overlap With", "Can Intro?", "Note"]
+COLD_TAB = "Cold"
+COLD_COLS = ["Company", "Open Roles", "Best Fit", "Top Role", "Link", "Status", "Note"]
 
 
 class SheetsError(Exception):
     """Raised with an actionable message (e.g. missing Sheets scope)."""
+
+
+def _a1col(i: int) -> str:
+    """0-based column index -> A1 letter (0->A, 26->AA)."""
+    s, i = "", i + 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
 
 
 def _service(sa_key: str | None = None, impersonate: str | None = None):
@@ -114,106 +136,195 @@ def _tab_id(svc, sheet_id: str, tab: str):
     return resp["replies"][0]["addSheet"]["properties"]["sheetId"]
 
 
-def _create(svc, tab: str) -> str:
-    body = {"properties": {"title": SPREADSHEET_TITLE},
-            "sheets": [{"properties": {"title": tab}}]}
-    ss = svc.spreadsheets().create(body=body, fields="spreadsheetId").execute()
-    return ss["spreadsheetId"]
+def _read_preserved(svc, sheet_id: str, tab: str,
+                    key_cols: tuple, preserve_cols: tuple) -> dict:
+    """Map {key-tuple: {col: value}} for user-owned columns already in `tab`.
 
-
-def _read_preserved(svc, sheet_id: str, tab: str) -> dict:
-    """Map {(company,role): {col: value}} for the user-owned columns already in the sheet."""
+    Returns {} if the tab is missing/empty or lacks the key columns — so a fresh
+    tab simply has nothing to preserve.
+    """
     try:
-        resp = svc.spreadsheets().values().get(
-            spreadsheetId=sheet_id, range=tab).execute()
-    except Exception:
+        resp = svc.spreadsheets().values().get(spreadsheetId=sheet_id, range=tab).execute()
+    except Exception:   # noqa: BLE001 — missing tab etc. -> nothing to preserve
         return {}
     values = resp.get("values", [])
     if not values:
         return {}
-    header = values[0]
-    col = {name: i for i, name in enumerate(header)}
-    if not all(k in col for k in KEY_COLS):
+    col = {name: i for i, name in enumerate(values[0])}
+    if not all(k in col for k in key_cols):
         return {}
 
     def cell(row, name):
         i = col.get(name)
-        return row[i].strip() if (i is not None and i < len(row)) else ""
+        return row[i].strip() if (i is not None and i < len(row) and row[i] is not None) else ""
 
     out = {}
     for row in values[1:]:
-        key = tuple(cell(row, k).lower() for k in KEY_COLS)
-        kept = {c: cell(row, c) for c in PRESERVE if cell(row, c)}
+        key = tuple(cell(row, k).lower() for k in key_cols)
+        kept = {c: cell(row, c) for c in preserve_cols if cell(row, c)}
         if kept:
             out[key] = kept
     return out
 
 
-def _format_header(svc, sheet_id: str, tab_gid: int, ncols: int) -> None:
-    cols = export_csv.COLUMNS
-    requests = [
-        # Freeze the header row.
+def _format_tab(svc, sheet_id, tab_gid, columns, nrows, checkbox_cols, overlap_col, widths):
+    reqs = [
         {"updateSheetProperties": {
             "properties": {"sheetId": tab_gid, "gridProperties": {"frozenRowCount": 1}},
             "fields": "gridProperties.frozenRowCount"}},
-        # Wrap text + top-align every cell so multi-line cells read as lists.
-        {"repeatCell": {
+        {"repeatCell": {   # wrap + top-align every cell so multi-line cells read as lists
             "range": {"sheetId": tab_gid},
             "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP", "verticalAlignment": "TOP"}},
             "fields": "userEnteredFormat.wrapStrategy,userEnteredFormat.verticalAlignment"}},
-        # Bold the header row.
-        {"repeatCell": {
+        {"repeatCell": {   # bold header
             "range": {"sheetId": tab_gid, "startRowIndex": 0, "endRowIndex": 1},
             "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
             "fields": "userEnteredFormat.textFormat.bold"}},
     ]
-    # Widen the text-heavy columns so the wrapped lists aren't cramped.
-    for name, px in (("Role", 280), ("Intro Paths", 440), ("Why It Fits", 380), ("Angle", 300)):
-        if name in cols:
-            i = cols.index(name)
-            requests.append({"updateDimensionProperties": {
+    for name, px in widths:
+        if name in columns:
+            i = columns.index(name)
+            reqs.append({"updateDimensionProperties": {
                 "range": {"sheetId": tab_gid, "dimension": "COLUMNS",
                           "startIndex": i, "endIndex": i + 1},
                 "properties": {"pixelSize": px}, "fields": "pixelSize"}})
-    svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": requests}).execute()
+    if nrows > 0:
+        for cb in checkbox_cols:
+            if cb in columns:
+                i = columns.index(cb)
+                reqs.append({"setDataValidation": {
+                    "range": {"sheetId": tab_gid, "startRowIndex": 1, "endRowIndex": nrows + 1,
+                              "startColumnIndex": i, "endColumnIndex": i + 1},
+                    "rule": {"condition": {"type": "BOOLEAN"}, "strict": True}}})
+        if overlap_col in columns:
+            letter = _a1col(columns.index(overlap_col))
+            reqs.append({"addConditionalFormatRule": {"index": 0, "rule": {
+                "ranges": [{"sheetId": tab_gid, "startRowIndex": 1, "endRowIndex": nrows + 1,
+                            "startColumnIndex": 0, "endColumnIndex": len(columns)}],
+                "booleanRule": {
+                    "condition": {"type": "CUSTOM_FORMULA",
+                                  "values": [{"userEnteredValue": f'=LEN(${letter}2)>0'}]},
+                    "format": {"backgroundColor": {"red": 1, "green": 0.96, "blue": 0.79}}}}}})
+    svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": reqs}).execute()
 
 
-def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
-         tab: str = "Matches", sa_key: str | None = None,
-         impersonate: str | None = None) -> tuple[str, bool]:
-    """Create-or-update the sheet; preserve user columns. Returns (sheet_id, created).
+def _clear_conditional_formats(svc, sheet_id, tab_gid) -> None:
+    """Drop existing conditional-format rules on a tab so re-syncs don't stack them."""
+    meta = svc.spreadsheets().get(
+        spreadsheetId=sheet_id,
+        fields="sheets(properties.sheetId,conditionalFormats)").execute()
+    n = 0
+    for s in meta.get("sheets", []):
+        if s["properties"]["sheetId"] == tab_gid:
+            n = len(s.get("conditionalFormats", []))
+            break
+    if n:
+        svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [
+            {"deleteConditionalFormatRule": {"sheetId": tab_gid, "index": 0}}
+            for _ in range(n)]}).execute()
 
-    With a service account (impersonation or key), GSHEET_ID is required: a
-    SA-created sheet would live in the robot's Drive, invisible to you — so
-    create + share one yourself.
+
+def _write_tab(svc, sheet_id, tab, columns, rows, *, key_cols, preserve_cols=(),
+               checkbox_cols=(), overlap_col=None, widths=()):
+    """Write `rows` to `tab`, preserving user-owned columns by key. Idempotent."""
+    tab_gid = _tab_id(svc, sheet_id, tab)
+    if preserve_cols:
+        kept = _read_preserved(svc, sheet_id, tab, key_cols, preserve_cols)
+        for r in rows:
+            k = tuple(str(r.get(c, "")).strip().lower() for c in key_cols)
+            for c, v in kept.get(k, {}).items():
+                r[c] = v   # carry the user's edits forward
+
+    def cellval(r, c):
+        v = r.get(c, "")
+        if c in checkbox_cols:
+            if isinstance(v, bool):
+                return v
+            return str(v).strip().lower() in ("true", "1", "yes", "x", "✓")
+        return v if isinstance(v, bool) else str(v)
+
+    data = [list(columns)] + [[cellval(r, c) for c in columns] for r in rows]
+    _clear_conditional_formats(svc, sheet_id, tab_gid)
+    svc.spreadsheets().values().clear(spreadsheetId=sheet_id, range=tab).execute()
+    svc.spreadsheets().values().update(
+        spreadsheetId=sheet_id, range=f"{tab}!A1",
+        valueInputOption="RAW", body={"values": data}).execute()
+    _format_tab(svc, sheet_id, tab_gid, columns, len(rows), checkbox_cols, overlap_col, widths)
+
+
+def _safe_tab(name: str) -> str:
+    """Sheet tab titles can't contain []*?/\\: — strip them."""
+    for ch in "[]*?/\\:":
+        name = name.replace(ch, " ")
+    return name.strip()[:90] or "Helper"
+
+
+def sync_all(conn, sheet_id: str | None, *, sa_key: str | None = None,
+             impersonate: str | None = None, matches_tab: str = "Matches") -> dict:
+    """Sync the Matches tab + one tab per helper + a Cold tab. Returns a summary.
+
+    Owns only those tabs; any other tab (e.g. your "Manual" one) is never touched.
+    All user-owned columns are preserved by key on re-sync:
+      - Matches:     Status / Applied Date / Notes   (key: Company + Role)
+      - helper tabs: Can Intro? / Note               (key: Company)
+      - Cold:        Status / Note                   (key: Company)
     """
     who = impersonate or _sa_email(sa_key) or "the service account"
-    if (impersonate or sa_key) and not sheet_id:
+    if not sheet_id:
         raise SheetsError(
-            f"GSHEET_ID is required with a service account. Create a Google Sheet, "
-            f"Share it (Editor) with {who}, and set GSHEET_ID to its id. "
-            "(A service account can't create a sheet you'd be able to see.)")
+            f"GSHEET_ID is required. Create a Google Sheet, Share it (Editor) with "
+            f"{who}, and set GSHEET_ID to its id.")
     try:
         svc = _service(sa_key=sa_key, impersonate=impersonate)
-        created = sheet_id is None
-        if created:
-            sheet_id = _create(svc, tab)
-            tab_gid = _tab_id(svc, sheet_id, tab)
-        else:
-            tab_gid = _tab_id(svc, sheet_id, tab)
-            preserved = _read_preserved(svc, sheet_id, tab)
-            for r in rows:
-                key = tuple(str(r[k]).strip().lower() for k in KEY_COLS)
-                for c, v in preserved.get(key, {}).items():
-                    r[c] = v   # carry the user's tracking forward
 
-        data = [list(columns)] + [[str(r[c]) for c in columns] for r in rows]
-        svc.spreadsheets().values().clear(spreadsheetId=sheet_id, range=tab).execute()
-        svc.spreadsheets().values().update(
-            spreadsheetId=sheet_id, range=f"{tab}!A1",
-            valueInputOption="RAW", body={"values": data}).execute()
-        _format_header(svc, sheet_id, tab_gid, len(columns))
-        return sheet_id, created
+        # 1. Matches — your per-role master (preserve your tracking columns).
+        rows = export_csv.build_rows(conn)
+        _write_tab(svc, sheet_id, matches_tab, export_csv.COLUMNS, rows,
+                   key_cols=("Company", "Role"),
+                   preserve_cols=("Status", "Applied Date", "Notes"),
+                   widths=(("Role", 280), ("Intro Paths", 440),
+                           ("Why It Fits", 380), ("Angle", 300)))
+
+        # 2 + 3. Per-helper tabs (per company) and the Cold tab.
+        helpers, companies = export_csv.build_outreach(conn)
+        summary = {"matches": len(rows), "helpers": {}, "cold": 0,
+                   "sheet_id": sheet_id}
+
+        def best(c):
+            return f"{c['best']}/10"
+
+        for f in helpers:
+            hrows = []
+            for c in companies:
+                if f in c["friends"]:
+                    others = [o for o in c["friends"] if o != f]
+                    hrows.append({
+                        "Company": c["company"], "Open Roles": c["roles"],
+                        "Best Fit": best(c), "Your Contacts": c["by_friend"][f],
+                        "Overlap With": ", ".join(others),
+                        "Can Intro?": False, "Note": ""})
+            hrows.sort(key=lambda r: (-int(r["Best Fit"].split("/")[0]),
+                                      -r["Open Roles"], r["Company"].lower()))
+            _write_tab(svc, sheet_id, _safe_tab(f), HELPER_COLS, hrows,
+                       key_cols=("Company",), preserve_cols=("Can Intro?", "Note"),
+                       checkbox_cols=("Can Intro?",), overlap_col="Overlap With",
+                       widths=(("Company", 200), ("Your Contacts", 380),
+                               ("Overlap With", 160), ("Note", 260)))
+            summary["helpers"][f] = len(hrows)
+
+        crows = [{"Company": c["company"], "Open Roles": c["roles"], "Best Fit": best(c),
+                  "Top Role": c["top_role"], "Link": c["link"], "Status": "", "Note": ""}
+                 for c in companies if not c["friends"]]
+        crows.sort(key=lambda r: (-int(r["Best Fit"].split("/")[0]),
+                                  -r["Open Roles"], r["Company"].lower()))
+        _write_tab(svc, sheet_id, COLD_TAB, COLD_COLS, crows,
+                   key_cols=("Company",), preserve_cols=("Status", "Note"),
+                   widths=(("Company", 200), ("Top Role", 280),
+                           ("Link", 320), ("Note", 240)))
+        summary["cold"] = len(crows)
+        return summary
+    except SheetsError:
+        raise
     except Exception as e:   # noqa: BLE001 — classify SDK/auth errors into one message
         if _is_impersonation_error(e):
             raise SheetsError(
@@ -233,27 +344,23 @@ def sync(rows: list[dict], columns: list[str], sheet_id: str | None = None,
 def main(argv=None) -> int:
     from dotenv import load_dotenv
     load_dotenv()
-    sheet_id = os.getenv("GSHEET_ID")
-    tab = os.getenv("GSHEET_TAB", "Matches")
-    sa_key = os.getenv("GSHEET_SA_KEY")
-    impersonate = os.getenv("GSHEET_SA_IMPERSONATE")
     conn = db.connect()
     try:
-        rows = export_csv.build_rows(conn)
-    finally:
-        conn.close()
-    try:
-        sheet_id, created = sync(rows, export_csv.COLUMNS, sheet_id=sheet_id,
-                                 tab=tab, sa_key=sa_key, impersonate=impersonate)
+        s = sync_all(conn, os.getenv("GSHEET_ID"),
+                     sa_key=os.getenv("GSHEET_SA_KEY"),
+                     impersonate=os.getenv("GSHEET_SA_IMPERSONATE"),
+                     matches_tab=os.getenv("GSHEET_TAB", "Matches"))
     except SheetsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
-    warm = sum(1 for r in rows if r["Tier"] == "Warm")
-    print(f"Synced {len(rows)} matches ({warm} warm) to '{tab}' -> {url}")
-    if created:
-        print(f"\nCreated a new spreadsheet. Add this to .env so future runs update it:\n"
-              f"  GSHEET_ID={sheet_id}")
+    finally:
+        conn.close()
+    url = f"https://docs.google.com/spreadsheets/d/{s['sheet_id']}/edit"
+    print(f"Synced -> {url}")
+    print(f"  Matches: {s['matches']} roles")
+    for f, n in s["helpers"].items():
+        print(f"  {f}: {n} companies")
+    print(f"  Cold: {s['cold']} companies")
     return 0
 
 
