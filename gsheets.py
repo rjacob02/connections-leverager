@@ -5,10 +5,12 @@ is never read or touched:
   - "Matches": every qualifying role (warm-first, deduped); your application
     tracking (Status / Applied Date / Notes) is preserved by Company + Role.
   - one tab per helper (named by the mutual friend): the COMPANIES that friend
-    can introduce you to, one row each, with their own contacts, an "Overlap
-    With" column naming any other helper who also knows that company (those rows
-    are highlighted), a "Can Intro?" checkbox, and a "Note" — the last two are
-    theirs to fill and are preserved across re-syncs (keyed by Company).
+    can introduce you to, one row each, with their own contacts, a "My Status"
+    column (a LIVE formula reflecting your Matches statuses for that company —
+    read-only, updates instantly), an "Overlap With" column naming any other
+    helper who also knows that company (those rows are highlighted), a "Can
+    Intro?" checkbox, and a "Note" — the last two are theirs to fill and are
+    preserved across re-syncs (keyed by Company).
   - "Cold": companies with no connection (apply directly); Status / Note preserved.
 
 Re-running refreshes the data but never wipes anyone's edits. Additive —
@@ -51,10 +53,22 @@ SHEETS_SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 # Tabs this tool owns and rewrites. Any OTHER tab in the spreadsheet (e.g. a
 # "Manual" tab you keep yourself) is never read or touched.
-HELPER_COLS = ["Company", "Open Roles", "Best Fit", "Your Contacts",
+HELPER_COLS = ["Company", "Open Roles", "Best Fit", "My Status", "Your Contacts",
                "Overlap With", "Can Intro?", "Note"]
 COLD_TAB = "Cold"
 COLD_COLS = ["Company", "Open Roles", "Best Fit", "Top Role", "Link", "Status", "Note"]
+
+
+def _status_formula(matches_tab: str) -> str:
+    """Live formula for a helper row's 'My Status': the distinct Statuses of that
+    company's roles on the Matches tab (Status=col A, Company=col E), joined.
+
+    '{row}' is filled per row with the helper row's own sheet row (its Company is
+    in column A of the helper tab). Updates instantly when Matches is edited.
+    """
+    mt = matches_tab.replace("'", "''")
+    return ('=IFERROR(TEXTJOIN(", ", TRUE, UNIQUE(FILTER('
+            f"'{mt}'!$A$2:$A, '{mt}'!$E$2:$E=$A{{row}}, '{mt}'!$A$2:$A<>\"\"))), \"\")")
 
 
 class SheetsError(Exception):
@@ -225,8 +239,14 @@ def _clear_conditional_formats(svc, sheet_id, tab_gid) -> None:
 
 
 def _write_tab(svc, sheet_id, tab, columns, rows, *, key_cols, preserve_cols=(),
-               checkbox_cols=(), overlap_col=None, widths=()):
-    """Write `rows` to `tab`, preserving user-owned columns by key. Idempotent."""
+               checkbox_cols=(), overlap_col=None, widths=(), formula_cols=None):
+    """Write `rows` to `tab`, preserving user-owned columns by key. Idempotent.
+
+    formula_cols maps a column name -> a template string with '{row}'; those cells
+    are written as live formulas (USER_ENTERED) in a second pass, so a re-sync
+    restores them (the bulk RAW pass leaves them blank first).
+    """
+    formula_cols = formula_cols or {}
     tab_gid = _tab_id(svc, sheet_id, tab)
     if preserve_cols:
         kept = _read_preserved(svc, sheet_id, tab, key_cols, preserve_cols)
@@ -249,6 +269,15 @@ def _write_tab(svc, sheet_id, tab, columns, rows, *, key_cols, preserve_cols=(),
     svc.spreadsheets().values().update(
         spreadsheetId=sheet_id, range=f"{tab}!A1",
         valueInputOption="RAW", body={"values": data}).execute()
+    # Second pass: write live formulas (need USER_ENTERED; RAW would store as text).
+    for name, template in formula_cols.items():
+        if name in columns and rows:
+            letter = _a1col(columns.index(name))
+            vals = [[template.format(row=r)] for r in range(2, len(rows) + 2)]
+            svc.spreadsheets().values().update(
+                spreadsheetId=sheet_id,
+                range=f"{tab}!{letter}2:{letter}{len(rows) + 1}",
+                valueInputOption="USER_ENTERED", body={"values": vals}).execute()
     _format_tab(svc, sheet_id, tab_gid, columns, len(rows), checkbox_cols, overlap_col, widths)
 
 
@@ -293,6 +322,7 @@ def sync_all(conn, sheet_id: str | None, *, sa_key: str | None = None,
         def best(c):
             return f"{c['best']}/10"
 
+        status_formula = _status_formula(matches_tab)
         for f in helpers:
             hrows = []
             for c in companies:
@@ -300,7 +330,8 @@ def sync_all(conn, sheet_id: str | None, *, sa_key: str | None = None,
                     others = [o for o in c["friends"] if o != f]
                     hrows.append({
                         "Company": c["company"], "Open Roles": c["roles"],
-                        "Best Fit": best(c), "Your Contacts": c["by_friend"][f],
+                        "Best Fit": best(c), "My Status": "",
+                        "Your Contacts": c["by_friend"][f],
                         "Overlap With": ", ".join(others),
                         "Can Intro?": False, "Note": ""})
             hrows.sort(key=lambda r: (-int(r["Best Fit"].split("/")[0]),
@@ -308,8 +339,10 @@ def sync_all(conn, sheet_id: str | None, *, sa_key: str | None = None,
             _write_tab(svc, sheet_id, _safe_tab(f), HELPER_COLS, hrows,
                        key_cols=("Company",), preserve_cols=("Can Intro?", "Note"),
                        checkbox_cols=("Can Intro?",), overlap_col="Overlap With",
-                       widths=(("Company", 200), ("Your Contacts", 380),
-                               ("Overlap With", 160), ("Note", 260)))
+                       widths=(("Company", 200), ("My Status", 120),
+                               ("Your Contacts", 380), ("Overlap With", 160),
+                               ("Note", 260)),
+                       formula_cols={"My Status": status_formula})
             summary["helpers"][f] = len(hrows)
 
         crows = [{"Company": c["company"], "Open Roles": c["roles"], "Best Fit": best(c),

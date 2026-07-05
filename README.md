@@ -189,7 +189,9 @@ venv/bin/python main.py --report --sheets     # or: venv/bin/python gsheets.py
   - **Matches** — every qualifying role; your Status / Applied Date / Notes are
     preserved (matched on Company + Role).
   - **one tab per helper** (named by the mutual friend) — the companies *they*
-    can introduce you to, one row each, with their contacts, an **Overlap With**
+    can introduce you to, one row each, with their contacts, a **My Status**
+    column (a live formula that mirrors your Matches statuses for that company,
+    combining distinct ones — read-only, updates instantly), an **Overlap With**
     column (naming any other helper who also knows that company; those rows are
     highlighted), a **Can Intro?** checkbox, and a **Note**. Checkbox + note are
     theirs and are preserved on re-sync.
