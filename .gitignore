@@ -32,8 +32,8 @@ report.csv
 # --- Your résumé (PII) drives LLM scoring but stays local ---
 profile.md
 
-# --- Optional: uncomment to keep your alias map private ---
-# config/company_aliases.json
+# --- Your real alias map reveals your network; ship the example instead ---
+config/company_aliases.json
 
 # --- macOS ---
 .DS_Store

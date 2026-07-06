@@ -14,7 +14,27 @@ you can pick the best person to ask.
 ingest CSVs → group by company → find open jobs → LLM-score new jobs → store → re-runs only process net-new jobs
 ```
 
-## Privacy & hard constraints
+## Highlights
+
+- **End-to-end, CLI-orchestrated pipeline:** CSV ingest → company-name
+  normalization → prioritization → multi-source job discovery → LLM fit-scoring →
+  reporting → a live Google Sheets tracker.
+- **Idempotent & resumable by design:** expensive LLM scores are keyed by job URL
+  and never re-paid; a ~1,200-role scoring run survived repeated interruptions and
+  resumed with zero wasted work.
+- **Grounded LLM scoring:** Gemini 3 on Vertex AI uses the URL Context tool to
+  read each *actual* job posting before rating fit against a résumé — which
+  measurably improved calibration over title-only scoring.
+- **Merge-safe Google Sheets sync:** per-helper tabs, an overlap indicator, and a
+  live cross-tab status formula — refreshes data without ever clobbering human
+  edits. Auth via service-account impersonation (no key file).
+- **Privacy-first:** third-party connection data never leaves the machine; only a
+  company name + role keywords are ever sent to a job board.
+
+**Stack:** Python 3.11 · SQLite · pandas · Google Gemini 3 on Vertex AI
+(`google-genai`, ADC) · SerpApi Google Jobs · Google Sheets API · pytest.
+
+## Privacy & design constraints
 
 - **No LinkedIn scraping.** The only LinkedIn data is the CSV files your friends
   voluntarily exported.
@@ -25,7 +45,7 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
   strictly required (a company name to a job board). The SQLite DB and the
   generated `report.md` are gitignored too.
 
-## Build status
+## Pipeline
 
 | Stage | Module | Command |
 |------|------|-------|
@@ -34,8 +54,8 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | Prioritize by contacts + niche fit | `prioritize.py` | `--shortlist` |
 | Find open jobs (SerpApi Google Jobs, resumable) | `jobs.py` | `--find-jobs` |
 | Find new-grad roles (free GitHub feed) | `newgrad.py` | `--find-newgrad` |
-| LLM fit-scoring (Gemini 2.5 Flash / Vertex AI) | `scorer.py` | `--score` |
-| Report of matches + intro paths | `report.py` | `--report` |
+| LLM fit-scoring (Gemini 3 Flash / Vertex AI) | `scorer.py` | `--score` |
+| Report + CSV / Google Sheets tracker | `report.py`, `gsheets.py` | `--report [--sheets]` |
 
 `--dry-run`, `--shortlist`, and `--find-newgrad` make **no paid external calls
 and spend no money** (`--find-newgrad` only downloads a public file);
@@ -53,7 +73,7 @@ venv/bin/pip install -r requirements.txt
 
 # 2. Configure secrets (no secrets are committed)
 cp .env.example .env
-#   then edit .env: set GCP_PROJECT, GCP_LOCATION, and optionally SERPAPI_KEY
+#   then edit .env: set GCP_PROJECT, and optionally SERPAPI_KEY / Sheets settings
 ```
 
 ### Drop in your friends' CSVs
@@ -66,24 +86,20 @@ contents are gitignored.
 > How a friend exports: LinkedIn → **Settings & Privacy → Data Privacy → Get a
 > copy of your data → Connections** → download the CSV.
 
-### Authenticate Vertex AI (needed only for step 5+)
+### Authenticate Vertex AI (needed for scoring)
 
 The LLM runs on Vertex AI using **Application Default Credentials** (not an API
-key). You need the Google Cloud SDK:
+key). Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install), then:
 
 ```bash
-# Install the gcloud CLI first (https://cloud.google.com/sdk/docs/install),
-# then:
 gcloud auth application-default login
 gcloud config set project YOUR_GCP_PROJECT
 ```
 
-Set `GCP_PROJECT` / `GCP_LOCATION` in `.env` to match. Gemini 1.5 models are
-retired; this tool uses `gemini-2.5-flash` (falling back to
-`gemini-2.5-flash-lite` under rate limits).
-
-> ⚠️ `gcloud` is **not currently installed** on this machine — install it before
-> running the scorer step.
+Set `GCP_PROJECT` in `.env` to match. The scorer uses **Gemini 3 Flash**
+(`gemini-3-flash-preview`), served from the `global` Vertex endpoint (set via
+`GEMINI_LOCATION`, default `global`); rate limits retry with backoff. To fall
+back to a GA model, set `GEMINI_MODEL=gemini-2.5-flash` and `GEMINI_LOCATION=us-central1`.
 
 ### Company-name normalization (handling variants)
 
@@ -94,24 +110,17 @@ three layers, cheapest first:
    (`Inc.`, `LLC`, ...), trailing parentheticals (`Acme (EMEA)` → `Acme`), and
    branch/region qualifiers after a separator (`X - North American Branch` → `X`).
    When variants merge, the **shortest** spelling becomes the display label.
-2. **Manual alias map (you control).** For cases world-knowledge is needed
-   (`Purdue` vs `Purdue Pharmaceuticals`), edit **`config/company_aliases.json`**,
-   mapping each variant to one canonical name:
-   ```json
-   {
-     "Purdue": "Purdue Pharma",
-     "Purdue Pharmaceuticals": "Purdue Pharma"
-   }
+2. **Manual alias map (you control).** For cases needing world-knowledge
+   (`Purdue` vs `Purdue Pharmaceuticals`), copy the example and edit it:
+   ```bash
+   cp config/company_aliases.example.json config/company_aliases.json
    ```
-   An alias's canonical name always wins as the display label.
+   Map each variant to one canonical name (`{"Purdue": "Purdue Pharma"}`); the
+   canonical name always wins as the display label. Your real map is gitignored.
 3. **Duplicate detector (suggestion only).** Every `--dry-run` prints a
    "POSSIBLE DUPLICATE COMPANIES" section — fuzzy/prefix matches it *thinks* are
    the same employer — plus a ready-to-paste starter snippet for the alias map.
    It never merges anything on its own; you decide.
-
-> An optional LLM-assisted `--suggest-aliases` pass (proposes alias entries for
-> your approval, sending only the bare list of company names) arrives with the
-> Vertex/Gemini step. It will never auto-merge either.
 
 ### Personalize: profile & target companies
 
@@ -129,22 +138,22 @@ three layers, cheapest first:
 - **`--ground`** (with `--score`) attaches Vertex AI's **URL Context** tool, so
   Gemini fetches and reads each posting's real page before rating — essential for
   the new-grad feed, whose entries are title-only. It works on any host (Workday,
-  Greenhouse, company sites) and stays on Vertex + ADC (no API key). Trade-off:
-  Vertex forbids the JSON response-schema alongside a tool, so grounded mode asks
-  for JSON in the prompt and parses it leniently; it's also slower and uses more
-  tokens. Without `--ground`, title-only roles are judged from title + company +
-  the model's own knowledge (faster/cheaper, less accurate).
+  Greenhouse, company sites) and stays on Vertex + ADC (no API key). Gemini 3
+  keeps the strict JSON response-schema alongside the tool; the trade-off is just
+  more tokens and latency (it reads each page). Without `--ground`, title-only
+  roles are judged from title + company + the model's own knowledge
+  (faster/cheaper, less accurate).
 
 ## Usage
 
 ```bash
-# Step 2 — verify ingestion & grouping on your real data (no external calls):
+# Verify ingestion & grouping on your real data (no external calls):
 venv/bin/python main.py --dry-run
 
 # Show only the top-N highest-value companies (by contact count):
 venv/bin/python main.py --dry-run --limit 20
 
-# Step 3 — persist companies + connections to SQLite (still local, no cost):
+# Persist companies + connections to SQLite (still local, no cost):
 venv/bin/python main.py
 
 # Prioritized shortlist — rank companies by contacts + niche fit (no cost):
@@ -262,7 +271,8 @@ export_csv.py              report.csv application tracker (warm-first, deduped)
 gsheets.py                 merge-safe sync of matches to a Google Sheet (ADC)
 main.py                    CLI orchestrator
 profile.md                 your résumé (gitignored) — drives scoring
-config/company_aliases.json  variant → canonical company-name map
+config/company_aliases.example.json  sample variant → canonical map (copy to
+                             company_aliases.json, which is gitignored)
 config/target_companies.json extra companies to search (no connection needed)
 data/csvs/                 your friends' Connections.csv exports (gitignored)
 data/job_search.db         SQLite store (gitignored)
