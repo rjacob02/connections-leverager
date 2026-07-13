@@ -43,6 +43,15 @@ GCP_LOCATION = os.getenv("GCP_LOCATION", "us-central1")
 GEMINI_MODEL = "gemini-3-flash-preview"
 GEMINI_LOCATION = os.getenv("GEMINI_LOCATION") or "global"
 
+# Scoring backend: "gemini" (google-genai) or "claude" (Anthropic on Vertex AI
+# Model Garden). Both authenticate with the SAME ADC — no API key. Claude uses
+# the `anthropic` SDK's AnthropicVertex client; enable the model in Model Garden
+# once. On Vertex, Claude has no URL Context / web-fetch tool, so grounded mode
+# fetches the posting text locally (jobs already carrying a description skip it).
+SCORER_PROVIDER = os.getenv("SCORER_PROVIDER", "gemini")   # "gemini" | "claude"
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5")
+CLAUDE_LOCATION = os.getenv("CLAUDE_LOCATION") or "global"
+
 # Minimum LLM match rating (1-10) to surface a job in the final report.
 MIN_MATCH_RATING = 7
 

@@ -54,7 +54,7 @@ ingest CSVs → group by company → find open jobs → LLM-score new jobs → s
 | Prioritize by contacts + niche fit | `prioritize.py` | `--shortlist` |
 | Find open jobs (SerpApi Google Jobs, resumable) | `jobs.py` | `--find-jobs` |
 | Find new-grad roles (free GitHub feed) | `newgrad.py` | `--find-newgrad` |
-| LLM fit-scoring (Gemini 3 Flash / Vertex AI) | `scorer.py` | `--score` |
+| LLM fit-scoring (Gemini 3 or Claude on Vertex AI) | `scorer.py` | `--score` |
 | Report + CSV / Google Sheets tracker | `report.py`, `gsheets.py` | `--report [--sheets]` |
 
 `--dry-run`, `--shortlist`, and `--find-newgrad` make **no paid external calls
@@ -96,10 +96,19 @@ gcloud auth application-default login
 gcloud config set project YOUR_GCP_PROJECT
 ```
 
-Set `GCP_PROJECT` in `.env` to match. The scorer uses **Gemini 3 Flash**
-(`gemini-3-flash-preview`), served from the `global` Vertex endpoint (set via
-`GEMINI_LOCATION`, default `global`); rate limits retry with backoff. To fall
-back to a GA model, set `GEMINI_MODEL=gemini-2.5-flash` and `GEMINI_LOCATION=us-central1`.
+Set `GCP_PROJECT` in `.env` to match. The scorer is a **pluggable Vertex AI
+backend** (`SCORER_PROVIDER`), and both options use the same ADC — no API key:
+
+- **`gemini`** (default) — **Gemini 3 Flash** (`gemini-3-flash-preview`) via
+  `google-genai`, served from the `global` endpoint. To fall back to a GA model,
+  set `GEMINI_MODEL=gemini-2.5-flash` and `GEMINI_LOCATION=us-central1`.
+- **`claude`** — **Claude on Vertex AI Model Garden** (default `claude-sonnet-5`)
+  via the Anthropic SDK's `AnthropicVertex` client. Enable the model in Model
+  Garden once. Claude has no URL Context tool on Vertex, so `--ground` fetches
+  each posting's text locally instead (jobs that already have a description skip
+  the fetch); JSON is still schema-shaped and parsed leniently.
+
+Rate limits retry with backoff either way.
 
 ### Company-name normalization (handling variants)
 

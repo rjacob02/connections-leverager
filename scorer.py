@@ -1,17 +1,18 @@
-"""Step 5: LLM fit-scoring with Gemini 3 Flash via Vertex AI.
+"""Step 5: LLM fit-scoring on Vertex AI — pluggable Gemini or Claude backend.
 
-Uses the google-genai SDK configured for Vertex (vertexai=True, project+location)
-with Application Default Credentials — NO API key. Throttled per
-config.GEMINI_MIN_INTERVAL_S; rate limits retry the same model with backoff.
+Both providers authenticate with Application Default Credentials — NO API key —
+and bill to your GCP credits. Pick via config.SCORER_PROVIDER ("gemini" | "claude"):
+  - "gemini" (default): google-genai, Gemini 3 Flash. Grounded mode (--ground)
+    attaches the URL Context tool so the model reads the ACTUAL posting URL, with
+    the JSON response schema alongside it.
+  - "claude": the Anthropic SDK's AnthropicVertex client (Claude on Vertex Model
+    Garden, e.g. Sonnet 5). Claude has no URL Context tool on Vertex, so grounded
+    mode fetches the posting text locally (fetch_posting_text) and passes it in
+    the prompt; JSON is requested in-prompt and parsed by _extract_json.
 
-Two scoring modes (the model call is injectable, so logic is testable offline):
-  - Plain (default): native response schema forces clean JSON. Best when we
-    already have a job description.
-  - Grounded (--ground): also attaches the URL Context tool so Gemini fetches and
-    reads the ACTUAL posting URL before judging — essential for the new-grad feed,
-    whose entries are title-only. Gemini 3 allows the response schema together
-    with the tool, so grounded output stays schema-clean. (On older models that
-    reject the combo, _extract_json still parses prompt-requested JSON.)
+The model call is injected into score_job as a generate() callable, so the
+scoring/parsing logic is provider-agnostic and testable offline. Throttled per
+config.GEMINI_MIN_INTERVAL_S; rate limits retry with backoff.
 """
 from __future__ import annotations
 
@@ -179,27 +180,35 @@ def score_job(company: str, title: str, description: str, location: str,
 
 
 def _is_rate_limit(exc: Exception) -> bool:
-    code = getattr(exc, "code", None)
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     if code in (429, 503):
         return True
     text = str(exc).lower()
-    return "resource_exhausted" in text or "rate limit" in text or "429" in text
+    return ("resource_exhausted" in text or "rate limit" in text
+            or "429" in text or "overloaded" in text)
 
 
 def build_generate(project: Optional[str] = None, location: Optional[str] = None,
-                   model: Optional[str] = None, grounded: bool = False
-                   ) -> Callable[[str], str]:
-    """Build the real Vertex-backed generate(). Requires ADC + a GCP project.
+                   model: Optional[str] = None, grounded: bool = False,
+                   provider: Optional[str] = None) -> Callable[[str], str]:
+    """Build a Vertex-backed generate() for the configured provider.
 
-    grounded=True attaches the URL Context tool so the model fetches the posting
-    URL in the prompt and judges from its real content. Gemini 3 allows the JSON
-    response schema alongside the tool, so grounded mode keeps strict structured
-    output (older models reject the combo — _extract_json still parses either way).
+    provider "gemini" (default) uses google-genai; "claude" uses the Anthropic
+    SDK's AnthropicVertex client (Claude on Vertex Model Garden). Both auth with
+    ADC — no API key. Returns generate(user_prompt) -> JSON text either way, so
+    score_job is provider-agnostic.
+    """
+    provider = (provider or config.SCORER_PROVIDER or "gemini").lower()
+    if provider == "claude":
+        return _build_claude_generate(project=project, model=model)
+    return _build_gemini_generate(project=project, location=location,
+                                  model=model, grounded=grounded)
 
-    The default model (Gemini 3 Flash preview) is served only from the `global`
-    endpoint, so location defaults to config.GEMINI_LOCATION, NOT GCP_LOCATION.
 
-    Imports google-genai lazily so the rest of the tool runs without it.
+def _build_gemini_generate(project=None, location=None, model=None, grounded=False):
+    """google-genai on Vertex. grounded=True attaches the URL Context tool so the
+    model reads the posting URL; Gemini 3 keeps the JSON schema alongside the tool.
+    The default model (Gemini 3 Flash preview) is global-endpoint only.
     """
     from google import genai
     from google.genai import types
@@ -243,3 +252,71 @@ def build_generate(project: Optional[str] = None, location: Optional[str] = None
         raise ScorerError(f"rate limited after {config.HTTP_MAX_RETRIES} retries: {last_err}")
 
     return generate
+
+
+def _build_claude_generate(project=None, model=None):
+    """Claude on Vertex AI Model Garden via the Anthropic SDK's AnthropicVertex
+    client (ADC auth, no API key). No URL Context tool exists for Claude on
+    Vertex, so grounding is handled upstream by fetching the posting text and
+    passing it in the prompt. JSON is requested in the prompt and parsed by
+    _extract_json (Claude follows "JSON only" reliably). Thinking is disabled —
+    a bounded 1-10 fit score doesn't need it, and it keeps calls fast and cheap.
+    """
+    from anthropic import AnthropicVertex
+
+    project = project or os.getenv("GCP_PROJECT") or config.GCP_PROJECT
+    if not project:
+        raise ScorerError("GCP_PROJECT is not set (see .env / gcloud setup).")
+    region = os.getenv("CLAUDE_LOCATION") or config.CLAUDE_LOCATION
+    model = model or config.CLAUDE_MODEL
+    client = AnthropicVertex(project_id=project, region=region)
+    si = build_system_instruction(config.load_candidate_profile())
+    state = {"last": 0.0}
+
+    def generate(user_prompt: str) -> str:
+        prompt = user_prompt + ("\n\nRespond with ONLY the JSON object described "
+                                "above — no prose, no markdown fences.")
+        last_err: Optional[Exception] = None
+        for attempt in range(config.HTTP_MAX_RETRIES):
+            wait = config.GEMINI_MIN_INTERVAL_S - (time.monotonic() - state["last"])
+            if wait > 0:
+                time.sleep(wait)
+            state["last"] = time.monotonic()
+            try:
+                resp = client.messages.create(
+                    model=model, max_tokens=1024, system=si,
+                    thinking={"type": "disabled"},
+                    messages=[{"role": "user", "content": prompt}])
+                return "".join(b.text for b in resp.content if b.type == "text")
+            except Exception as e:  # noqa: BLE001 - normalize SDK errors
+                last_err = e
+                if _is_rate_limit(e):
+                    time.sleep(config.HTTP_BACKOFF_BASE_S ** attempt)
+                    continue
+                raise ScorerError(str(e)) from e
+        raise ScorerError(f"rate limited after {config.HTTP_MAX_RETRIES} retries: {last_err}")
+
+    return generate
+
+
+def fetch_posting_text(url: str, max_chars: int = 6000) -> str:
+    """Best-effort plain-text of a job posting, for Claude grounding (Claude on
+    Vertex can't fetch URLs itself). Strips HTML; returns "" on failure. Note:
+    JS-rendered pages (many ATS) yield thin text — the LLM then leans on the
+    title + company, same as ungrounded.
+    """
+    try:
+        import requests
+        resp = requests.get(url, timeout=config.HTTP_TIMEOUT_S,
+                            headers={"User-Agent": "Mozilla/5.0 (compatible; jobfit/1.0)"})
+        if resp.status_code != 200:
+            return ""
+        html = resp.text
+        html = re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", html)
+        text = re.sub(r"(?s)<[^>]+>", " ", html)
+        import html as _html
+        text = _html.unescape(text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text[:max_chars]
+    except Exception:   # noqa: BLE001 — grounding is best-effort
+        return ""
