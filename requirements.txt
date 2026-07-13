@@ -3,10 +3,12 @@ pandas>=2.0          # CSV ingestion
 requests>=2.31       # HTTP for ATS / SerpApi job sources
 python-dotenv>=1.0   # load secrets from .env
 
-# LLM: Google Gemini via Vertex AI (ADC auth, not API key).
-# This is the `google-genai` SDK (import: `from google import genai`),
-# configured with vertexai=True. Do NOT use the OpenAI SDK.
+# LLM scorer (pluggable, config.SCORER_PROVIDER). Both use Vertex AI + ADC — no
+# API key, no OpenAI SDK.
+#   "gemini": google-genai SDK (import: `from google import genai`, vertexai=True)
 google-genai>=1.0
+#   "claude": Anthropic SDK's AnthropicVertex client (Claude on Vertex Model Garden)
+anthropic[vertex]>=0.40
 
 # Optional: push the match report into a Google Sheet (gsheets.py / --report --sheets).
 # Uses ADC (same as Vertex) with the Sheets scope added — no key file.

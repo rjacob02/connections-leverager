@@ -407,7 +407,7 @@ def run_find_newgrad(result: IngestResult, aliases: dict, args) -> int:
 
 
 def run_score(result: IngestResult, aliases: dict, args) -> int:
-    """Score cached SerpApi candidates with Gemini and store them.
+    """Score cached candidates with the configured LLM and store them.
 
     COSTS LLM CALLS. Idempotent: skips job URLs already in the DB (already
     scored), so re-runs only pay for net-new postings.
@@ -422,13 +422,16 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
               "Run --find-jobs first.", file=sys.stderr)
         return 2
 
+    provider = (config.SCORER_PROVIDER or "gemini").lower()
+    model_name = config.CLAUDE_MODEL if provider == "claude" else config.GEMINI_MODEL
+
     _, candidates = _load_cache(config.SERPAPI_CACHE_PATH)
     conn = db.connect(args.db)
     db.sync_companies_and_connections(conn, result, aliases)   # ensure company rows
     existing = db.get_existing_job_urls(conn)
 
     try:
-        generate = scorer.build_generate(grounded=args.ground)
+        generate = scorer.build_generate(grounded=args.ground, provider=provider)
     except scorer.ScorerError as e:
         print(f"error: could not init Vertex client: {e}", file=sys.stderr)
         conn.close()
@@ -444,10 +447,14 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
         print(f"--network-only: scoring {len(todo)} of {before} net-new candidates "
               f"(at companies where you have a connection).")
     print("=" * 78)
-    print(f"SCORING {len(todo)} new candidates with {config.GEMINI_MODEL} "
+    print(f"SCORING {len(todo)} new candidates with {model_name} ({provider}) "
           f"({len(candidates) - len(todo)} cached candidate(s) skipped).")
     if args.ground:
-        print("GROUNDED: reading each posting URL via the Vertex URL Context tool.")
+        if provider == "claude":
+            print("GROUNDED: fetching each posting's text locally (Claude on Vertex "
+                  "has no URL Context tool).")
+        else:
+            print("GROUNDED: reading each posting URL via the Vertex URL Context tool.")
     print("=" * 78)
 
     scored = good = errors = 0
@@ -458,10 +465,20 @@ def run_score(result: IngestResult, aliases: dict, args) -> int:
         # Create a bare company row if this employer isn't in your network (e.g.
         # an open new-grad role). It'll show in the report as "no connection yet".
         cid = db.ensure_company(conn, norm, c.get("company", norm))
+        # Grounding differs by provider: Gemini reads the URL via URL Context (pass
+        # the url through); Claude can't, so we fetch the text and pass it as the
+        # description (only when the cached candidate has none, e.g. new-grad roles).
+        desc = c.get("description", "")
+        url_for_prompt = None
+        if args.ground:
+            if provider == "claude":
+                if not desc:
+                    desc = scorer.fetch_posting_text(c["url"])
+            else:
+                url_for_prompt = c.get("url")
         try:
-            fs = scorer.score_job(c["company"], c["title"], c.get("description", ""),
-                                  c.get("location", ""), generate,
-                                  url=c.get("url") if args.ground else None)
+            fs = scorer.score_job(c["company"], c["title"], desc,
+                                  c.get("location", ""), generate, url=url_for_prompt)
         except scorer.ScorerError as e:
             errors += 1
             print(f"[{i:>3}/{len(todo)}] {c['title'][:40]:<40} ERROR: {e}", flush=True)
